@@ -164,7 +164,9 @@ class ApiCapture:
                     from pathlib import Path
 
                     capture.review_target = Path(request["output_directory"])
-                capture.arm(single_shot=True)
+                capture.arm(
+                    single_shot=True, measure_belt_lift=request.get("measure_belt_lift", False)
+                )
                 record.update(status="armed", start_mode=capture.config.start_mode)
             except Exception as exc:
                 record.update(status="failed", error=str(exc))

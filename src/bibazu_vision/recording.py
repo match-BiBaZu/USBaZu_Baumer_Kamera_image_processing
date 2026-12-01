@@ -157,7 +157,7 @@ def _scalar(value: Any) -> float | int | bool | str | None:
     return None
 
 
-def _measurement(detection: Any) -> dict[str, Any]:
+def _measurement(detection: Any, *, belt_angle_deg: float | None = None) -> dict[str, Any]:
     """Keep only small overlay/measurement fields; never retain mask/contour."""
     fields = (
         "axis_deg",
@@ -200,6 +200,21 @@ def _measurement(detection: Any) -> dict[str, Any]:
             or (isinstance(area, (int, float)) and area > 0)
         )
     result["present"] = bool(present)
+    if belt_angle_deg is not None:
+        support = None
+        if (
+            present
+            and result["touching_border"] is False
+            and contour is not None
+            and np.size(contour)
+        ):
+            points = np.asarray(contour).reshape(-1, 2)
+            angle = math.radians((belt_angle_deg + 90) % 180 - 90)
+            # Image y points down. The minimum upward projection is the point
+            # closest to the belt, regardless of which edge is supporting the part.
+            projection = -math.sin(angle) * points[:, 0] - math.cos(angle) * points[:, 1]
+            support = _scalar(np.min(projection))
+        result["belt_support_px"] = support
     return result
 
 
@@ -229,6 +244,7 @@ class CaptureManager:
         self._closed = False
         self._armed = False
         self._single_shot = False
+        self._measure_belt_lift = False
         self._active: _Capture | None = None
         self._pre_roll: deque[_Frame] = deque()
         self._bytes = 0
@@ -312,13 +328,20 @@ class CaptureManager:
             self._jobs.put_nowait(capture)
             return self._status()
 
-    def arm(self, now: float | None = None, *, single_shot: bool = False) -> CaptureStatus:
+    def arm(
+        self,
+        now: float | None = None,
+        *,
+        single_shot: bool = False,
+        measure_belt_lift: bool = False,
+    ) -> CaptureStatus:
         with self._lock:
             self._ensure_open()
             if self._active is not None and self._active.duration_seconds is not None:
                 return self._status()
             self._armed = True
             self._single_shot = single_shot
+            self._measure_belt_lift = measure_belt_lift
             self._presence_candidate = None
             self._reason = None
             self._error = None
@@ -342,6 +365,7 @@ class CaptureManager:
     def disarm(self) -> CaptureStatus:
         with self._lock:
             self._armed = False
+            self._measure_belt_lift = False
             self._presence_candidate = None
             if self._active is not None:
                 self._finish("manual_stop", self._last_timestamp or self._active.start)
@@ -361,6 +385,7 @@ class CaptureManager:
         """Stop an externally owned capture and preserve its aborted manifest."""
         with self._lock:
             self._armed = False
+            self._measure_belt_lift = False
             self._presence_candidate = None
             if self._active is not None:
                 self._finish(reason, self._last_timestamp or self._active.start, aborted=True)
@@ -429,6 +454,8 @@ class CaptureManager:
         frame_id: int | str | None,
         detection: Any,
         triggered: bool = False,
+        *,
+        belt_angle_deg: float | None = None,
     ) -> CaptureStatus:
         timestamp = float(timestamp)
         if not math.isfinite(timestamp):
@@ -436,7 +463,10 @@ class CaptureManager:
         image = np.asarray(image)
         if image.ndim not in (2, 3) or image.size == 0 or image.dtype.hasobject:
             raise ValueError("image must be a nonempty numeric 2D or 3D array")
-        measurement = _measurement(detection)
+        measurement = _measurement(
+            detection,
+            belt_angle_deg=belt_angle_deg if self._armed and self._measure_belt_lift else None,
+        )
         motion = next(
             (
                 measurement[name]
@@ -664,6 +694,7 @@ class CaptureManager:
         self._reason = reason
         if self._single_shot:
             self._armed = False
+            self._measure_belt_lift = False
         if capture.duration_seconds is not None or capture.review_target is not None:
             self._saved.notify_all()
             return

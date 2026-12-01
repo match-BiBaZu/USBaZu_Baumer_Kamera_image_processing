@@ -42,6 +42,30 @@ def saved(manager):
     return load_clip(manager.last_clip_path)
 
 
+def test_optional_belt_support_uses_the_lowest_point_of_tilted_contour(managers):
+    manager = managers(start_mode="presence", pre_roll_seconds=0)
+    contour = np.array([[[1, 3]], [[4, 1]], [[6, 4]], [[3, 6]]])
+    part = {**detection(), "touching_border": False, "contour": contour}
+    for attempt, enabled in enumerate((True, False)):
+        start = float(attempt)
+        manager.arm(single_shot=True, measure_belt_lift=enabled)
+        for index, shape in enumerate(
+            (part, {**part, "contour": contour - [0, 2]}, {**part, "touching_border": True})
+        ):
+            manager.ingest(frame(), start + index * 0.02, index, shape, belt_angle_deg=30)
+        manager.ingest(frame(), start + 0.06, 3, detection(present=False), belt_angle_deg=30)
+        manager.poll(start + 0.2)
+        rows = [item["measurement"] for item in saved(manager).manifest["frames"]]
+        if enabled:
+            expected = -3 * 0.5 - 6 * np.sqrt(3) / 2
+            assert rows[0]["belt_support_px"] == pytest.approx(expected)
+            assert rows[1]["belt_support_px"] == pytest.approx(expected + np.sqrt(3))
+            assert rows[2]["belt_support_px"] is None
+            assert rows[3]["belt_support_px"] is None
+        else:
+            assert all("belt_support_px" not in row for row in rows)
+
+
 def test_hardware_requires_trigger_and_waits_for_visible_motion(managers):
     manager = managers(start_mode="hardware")
     manager.arm()

@@ -174,6 +174,7 @@ def test_presence_override_records_two_unrotated_parts_without_hardware_trigger(
     start, wait = harness
     worker, camera, api, request, headers = start("hardware")
     assert request("GET", "capabilities").json()["trial_start_mode_override"]
+    assert request("GET", "capabilities").json()["belt_lift_measurement_v1"]
     for attempt in range(2):
         trial_id = f"presence-{attempt}"
         response = request(
@@ -183,6 +184,7 @@ def test_presence_override_records_two_unrotated_parts_without_hardware_trigger(
                 "run_id": "r",
                 "trial_id": trial_id,
                 "start_mode": "presence",
+                **({"measure_belt_lift": True} if attempt == 0 else {}),
             },
             headers=headers,
         )
@@ -201,6 +203,11 @@ def test_presence_override_records_two_unrotated_parts_without_hardware_trigger(
         assert result["manifest"]["capture_config"]["start_mode"] == "presence"
         assert worker.capture_config.start_mode == "hardware"
         assert result["manifest"]["metadata"]["trial_id"] == trial_id
+        measurements = result["measurements"]
+        if attempt == 0:
+            assert any(isinstance(row.get("belt_support_px"), (int, float)) for row in measurements)
+        else:
+            assert all("belt_support_px" not in row for row in measurements)
 
 
 def test_qualified_presence_ignores_intrusion_and_restores_config_after_trial(harness):
@@ -298,6 +305,7 @@ def test_compact_trial_writes_directly_to_reserved_target(harness, tmp_path):
         "start_mode": "presence",
         "storage_profile": "review_video_v1",
         "output_directory": str(destination),
+        "measure_belt_lift": True,
     }
     assert request("GET", "capabilities").json()["direct_trial_output"]
     assert (
@@ -319,6 +327,7 @@ def test_compact_trial_writes_directly_to_reserved_target(harness, tmp_path):
     assert result["manifest"]["media"]["state"] == "available"
     assert Path(result["clip_path"]) == destination / "clip"
     assert len(result["measurements"]) == result["manifest"]["frame_count"]
+    assert any(row.get("belt_support_px") is not None for row in result["measurements"])
     assert not list(destination.rglob("*.npy"))
     assert not list((tmp_path / "hardware").rglob("*.mp4"))
     assert worker.capture_config.start_mode == "hardware"

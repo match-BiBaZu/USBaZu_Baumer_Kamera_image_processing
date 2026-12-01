@@ -385,6 +385,7 @@ class PipelineWorker(QThread):
                     frame.frame_id,
                     detection,
                     triggered=frame.triggered,
+                    belt_angle_deg=processor.config.chute_angle_deg,
                 )
                 report_recording_error(status)
                 self.api_capture.tick(capture, frame, detection)

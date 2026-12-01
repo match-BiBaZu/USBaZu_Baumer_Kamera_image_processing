@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Annotated, Literal
 
 from fastapi import Header, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from PyQt6.QtCore import QObject
 
 from .local_api_runtime import (
@@ -29,6 +29,7 @@ class TrialRequest(StrictModel):
     storage_profile: Literal["review_video_v1"] | None = None
     output_directory: str | None = None
     presence_confirm_seconds: Annotated[float, Field(ge=0.05, le=0.5)] | None = None
+    measure_belt_lift: StrictBool = False
 
 
 class Measurement(BaseModel):
@@ -103,6 +104,7 @@ class VisionApi(QObject):
             "review_video_v1": True,
             "direct_trial_output": True,
             "qualified_presence_start": True,
+            "belt_lift_measurement_v1": True,
             "angle_semantics": "image_plane_axis_modulo_180_degrees",
         }
 
