@@ -56,6 +56,10 @@ Alle folgenden Endpunkte tragen den Präfix `/api/v1`.
 Die Versuchskennung wird beim Beginn fest mit den Aufnahme-Metadaten verbunden.
 Nach dem ersten Durchlauf wird automatisch entschärft. Ein weiterer Lichtschranken-
 oder Bewegungsimpuls erzeugt keinen zweiten Clip mit derselben Kennung.
+Mit Bauteilbestätigung wartet ein scharfgeschalteter Versuch auf einen mindestens
+50 ms freien Messbereich, bevor er ein neues Teil bestätigt. Ein großer Sprung
+der erkannten Bauteilposition vom Auslauf zum Einlauf beendet den aktuellen Clip
+vor dem ersten Bild des Folgeteils.
 
 ## Ergebnisse und Livewerte
 

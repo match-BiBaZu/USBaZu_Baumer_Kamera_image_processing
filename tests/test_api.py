@@ -235,6 +235,9 @@ def test_qualified_presence_ignores_intrusion_and_restores_config_after_trial(ha
     wait(lambda: worker.snapshot()["detection"].angle_deg is None)
     assert request("GET", "trials/qualified").json()["status"] == "armed"
     assert worker.snapshot()["last_clip"] is None
+    for _ in range(4):
+        time.sleep(0.02)
+        blank(camera)
     for _ in range(8):
         camera.send_frame(x=20)
         time.sleep(0.02)

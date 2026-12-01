@@ -20,6 +20,8 @@ def geometry(**changes):
 def test_short_intrusions_do_not_consume_trial_and_real_part_keeps_pre_roll(managers):
     manager = managers(start_mode="presence", presence_confirm_seconds=0.1, pre_roll_seconds=0)
     assert manager.config.pre_roll_seconds >= 0.15
+    for i in range(-6, 0):
+        manager.ingest(frame(), i * 0.01, i, geometry(present=False, angle_deg=None))
     manager.arm(single_shot=True)
     for i in range(3):
         manager.ingest(frame(), i * 0.01, i, geometry())
@@ -37,6 +39,49 @@ def test_short_intrusions_do_not_consume_trial_and_real_part_keeps_pre_roll(mana
     assert clip.manifest["stop_reason"] == "part_left"
     assert clip.timestamps[0] <= 0.04
     assert len(manager.completed_clips) == 1
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_new_part_ends_clip_and_part_in_view_at_rearm_is_ignored(managers, direction):
+    manager = managers(start_mode="presence", presence_confirm_seconds=0.1)
+
+    def observe(i, distance=None):
+        if distance is None:
+            part = geometry(present=False, angle_deg=None)
+        else:
+            x = 30 + direction * distance
+            part = geometry(center=(x, 2.5), box=[[x - 3, 1], [x + 3, 1], [x + 3, 4], [x - 3, 4]])
+        manager.ingest(frame(), i * 0.01, i, part)
+
+    for i in range(6):
+        observe(i)
+    manager.arm(single_shot=True)
+    for i in range(6, 36):
+        observe(i, max(0, i - 16))
+    assert manager.status.state == "waiting"
+    observe(36, 18)  # Normal movement and a small change from swinging are continuous.
+    assert manager.status.state == "waiting"
+    observe(37, 0)  # No empty image between the old and new part.
+    clip = saved(manager)
+    assert clip.manifest["stop_reason"] == "part_left"
+    assert clip.frame_ids[-1] == 36
+    manager.arm(single_shot=True)
+    for i in range(38, 55):
+        observe(i, i - 37)
+    observe(55)  # One missed detection must not satisfy the fresh-start guard.
+    for i in range(56, 70):
+        observe(i, 23)
+    assert manager.status.state == "armed"
+    for i in range(70, 77):
+        observe(i)
+    for i in range(77, 89):
+        observe(i, 0)
+    assert manager.status.state == "waiting"
+    observe(89)
+    manager.poll(1.0)
+    clip = saved(manager)
+    assert clip.manifest["stop_reason"] == "part_left"
+    assert clip.frame_ids[0] >= 75
 
 
 @pytest.mark.parametrize(

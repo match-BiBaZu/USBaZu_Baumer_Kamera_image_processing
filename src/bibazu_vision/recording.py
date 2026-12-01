@@ -132,6 +132,8 @@ class _Capture:
     last_present: bool = False
     presence_seen: bool = False
     absent_since: float | None = None
+    entry_position: tuple[float, float] | None = None
+    last_position: tuple[float, float] | None = None
     dropped_frames: int = 0
     pre_roll_truncated_frames: int = 0
     end: float | None = None
@@ -229,6 +231,7 @@ class CaptureManager:
     """
 
     _FRAME_OVERHEAD = 512
+    _CLEAR_SECONDS = 0.05
 
     def __init__(self, config: CaptureConfig, output_dir: str | Path):
         self.config = config
@@ -254,6 +257,8 @@ class CaptureManager:
         self._rejected_triggers = 0
         self._pre_roll_truncated = 0
         self._presence_candidate = None
+        self._presence_needs_clear = False
+        self._clear_since: float | None = None
         self._last_timestamp: float | None = None
         self._last_shape: tuple[int, ...] | None = None
         self._reason: str | None = None
@@ -343,6 +348,14 @@ class CaptureManager:
             self._single_shot = single_shot
             self._measure_belt_lift = measure_belt_lift
             self._presence_candidate = None
+            self._presence_needs_clear = (
+                single_shot
+                and self.config.start_mode == "presence"
+                and self.config.presence_confirm_seconds > 0
+                and not self._picture_is_clear()
+            )
+            if self._presence_needs_clear:
+                self._clear_pre_roll()
             self._reason = None
             self._error = None
             return self._status()
@@ -396,6 +409,12 @@ class CaptureManager:
         """Require persistent, measurable geometry; never claim semantic part recognition."""
         if not self.config.presence_confirm_seconds:
             return measurement["present"]
+        if self._presence_needs_clear:
+            if self._picture_is_clear():
+                self._presence_needs_clear = False
+                self._clear_pre_roll()
+                self._pre_roll_truncated = 0
+            return False
         angle, confidence = measurement.get("angle_deg"), measurement.get("confidence")
         box, area = measurement.get("box"), measurement.get("area")
         if (
@@ -447,6 +466,39 @@ class CaptureManager:
             self.config.presence_confirm_seconds - 1e-9
         )
 
+    def _picture_is_clear(self):
+        return (
+            self._clear_since is not None
+            and self._last_timestamp - self._clear_since >= self._CLEAR_SECONDS - 1e-9
+        )
+
+    def _next_part_entered(self, capture, stamp, measurement):
+        center, box = measurement.get("center"), measurement.get("box")
+        if not measurement["present"] or center is None or box is None:
+            return False
+        position = center[0]
+        left, right = min(point[0] for point in box), max(point[0] for point in box)
+        width = right - left
+        if width <= 0:
+            return False
+        previous = capture.last_position
+        capture.last_position = (stamp, position)
+        if capture.entry_position is None:
+            capture.entry_position = (position, width)
+            return False
+        entry, entry_width = capture.entry_position
+        previous_stamp, previous_position = previous
+        travel = previous_position - entry
+        jump = position - previous_position
+        # A part well downstream cannot reappear at its entry in one short tracking gap.
+        return (
+            0 < stamp - previous_stamp <= min(self.config.quiet_seconds, 0.15) + 1e-9
+            and travel * jump < 0
+            and abs(travel) >= 2 * entry_width
+            and abs(jump) >= 2 * max(entry_width, width)
+            and abs(position - entry) <= entry_width
+        )
+
     def ingest(
         self,
         image: np.ndarray,
@@ -479,6 +531,15 @@ class CaptureManager:
         present = measurement["present"]
         with self._lock:
             self._ensure_open()
+            if (
+                present
+                or self._last_timestamp is None
+                or not 0 < timestamp - self._last_timestamp <= self._CLEAR_SECONDS + 1e-9
+                or self._last_shape != image.shape
+            ):
+                self._clear_since = None
+            if not present and self._clear_since is None:
+                self._clear_since = timestamp
             if self._last_timestamp is not None and timestamp < self._last_timestamp:
                 if self._active is not None:
                     self._finish("timestamp_reset", self._last_timestamp, aborted=True)
@@ -516,6 +577,15 @@ class CaptureManager:
             ):
                 self._begin(timestamp, "presence")
             if self._active is not None:
+                capture = self._active
+                if (
+                    capture.trigger_source == "presence"
+                    and self.config.presence_confirm_seconds
+                    and timestamp - capture.start < self.config.max_seconds
+                    and self._next_part_entered(capture, timestamp, measurement)
+                ):
+                    self._finish("part_left", timestamp)
+                    return self._status()
                 if not self._append_frame(image, timestamp, frame_id, measurement, active=True):
                     self._active.dropped_frames += 1
                     self._dropped_frames += 1
@@ -523,7 +593,6 @@ class CaptureManager:
                         self._error = "Zeitaufnahme abgebrochen: Speicherpuffer voll."
                     self._finish("memory_limit", timestamp, aborted=True)
                     return self._status()
-                capture = self._active
                 capture.last_present = present
                 if present:
                     capture.presence_seen = True
