@@ -42,11 +42,6 @@ Alle folgenden Endpunkte tragen den Präfix `/api/v1`.
   Antwort und Manifest enthalten die effektive Konfiguration. Nach dem Versuch
   wird die vorherige Konfiguration wiederhergestellt. Ohne dieses Feld gilt das
   bisherige Startverhalten. Der Filter ist keine semantische Hand-/Bauteilerkennung.
-- Bei Capability `belt_lift_measurement_v1=true` liefert `measure_belt_lift: true`
-  optional `belt_support_px` pro gespeichertem Bild. Der Wert ist die minimale
-  Projektion der vollständigen Kontur auf die nach oben gerichtete Normale
-  zur eingestellten Bandneigung, in Originalbildpixeln. Bei fehlender Kontur
-  oder Randkontakt ist er null. Die Bandreferenz bestimmt der Client je Versuch.
 - Im Startmodus `manual` den Versuch über `POST /trials/{trial_id}/trigger`
   auslösen. Bei `motion` oder `hardware` erfolgt der Start entsprechend der GUI.
 - `POST /trials/{trial_id}/abort`: entschärfen beziehungsweise laufende Aufnahme
