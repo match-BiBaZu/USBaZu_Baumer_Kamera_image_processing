@@ -1,5 +1,6 @@
 """HTTP + Qt pipeline integration using a synthetic queued camera only."""
 
+import json
 import os
 import threading
 import time
@@ -279,7 +280,6 @@ def test_guard_is_restored_when_waiting_trial_is_aborted(harness):
 
 
 def test_compact_trial_writes_directly_to_reserved_target(harness, tmp_path):
-    import json
     from pathlib import Path
 
     start, wait = harness
@@ -326,6 +326,82 @@ def test_compact_trial_writes_directly_to_reserved_target(harness, tmp_path):
     assert not list((tmp_path / "hardware").rglob("*.mp4"))
     assert worker.capture_config.start_mode == "hardware"
     assert worker.capture.review_target is None if hasattr(worker, "capture") else True
+
+
+@pytest.mark.parametrize("handoff", ["same_series", "changed_parameters", "expired"])
+def test_buffered_passage_is_used_only_by_its_following_trial(tmp_path, handoff):
+    queue = deque()
+    initial = CaptureConfig(start_mode="motion", quiet_seconds=0.07)
+    worker = SimpleNamespace(
+        capture_config=initial, command=lambda _name, value: queue.append(value) or True
+    )
+    manager = CaptureManager(initial, tmp_path)
+    api = ApiCapture(worker)
+    lease = SessionLease()
+    token = lease.acquire()["session_id"]
+    config = asdict(initial) | {"start_mode": "presence", "presence_confirm_seconds": 0.05}
+
+    def start(trial_id, pressure, **extras):
+        destination = tmp_path / trial_id
+        destination.mkdir()
+        (destination / "capture-request.json").write_text(json.dumps({
+            "format": "review_video_v1", "run_id": "series", "trial_id": trial_id,
+        }))
+        api.create({
+            "run_id": "series", "trial_id": trial_id, "timeout_seconds": 60,
+            "context": {"parameters": {"pressure": pressure}},
+            "start_mode": "presence", "presence_confirm_seconds": 0.05,
+            "storage_profile": "review_video_v1", "output_directory": str(destination),
+            "capture_config": config, **extras,
+        }, lease, token)
+        manager.metadata = {"capture_fps": 112.829081, **api.metadata()}
+        api.start(manager, queue.popleft())
+
+    image = np.full((32, 48), 185, dtype=np.uint8)
+    visible = {
+        "present": True, "angle_deg": 0, "confidence": 0.9, "area": 150,
+        "center": [15, 15], "box": [[5, 10], [25, 10], [25, 20], [5, 20]],
+    }
+
+    def frames(start_id, end_id, part):
+        for i in range(start_id, end_id):
+            manager.ingest(image, i * 0.01, i, part)
+            api.tick(manager)
+
+    try:
+        frames(0, 7, {"present": False})
+        start("first", 2000, buffer_following=True)
+        frames(7, 27, visible)
+        assert api.trials["first"]["status"] == "recording"
+        frames(27, 38, {"present": False})
+        frames(38, 57, visible)  # Entered and qualified before the next API request.
+        assert manager.wait_until_saved(5)
+        api.tick(manager)
+        first = api.get("first")
+        assert first["status"] == "completed"
+        assert first["manifest"]["media"]["fps"] == 112.8
+        if handoff == "expired":
+            frames(57, 150, visible)
+        start("second", 2100 if handoff == "changed_parameters" else 2000,
+              previous_trial_id="first")
+        api.tick(manager)
+        if handoff != "same_series":
+            assert api.trials["second"]["status"] == "armed"
+            assert not (tmp_path / "second" / "clip").exists()
+            return
+        assert api.trials["second"]["status"] == "recording"
+        frames(57, 68, {"present": False})
+        assert manager.wait_until_saved(5)
+        api.tick(manager)
+        second = api.get("second")
+        assert second["status"] == "completed"
+        assert second["manifest"]["metadata"]["trial_id"] == "second"
+        assert [f["frame_id"] for f in second["measurements"] if f["present"]][0] == 38
+        assert not {f["frame_id"] for f in first["measurements"]} & {
+            f["frame_id"] for f in second["measurements"]
+        }
+    finally:
+        manager.close()
 
 
 def test_session_expiry_aborts_active_capture_and_reports_buffer_loss(harness):

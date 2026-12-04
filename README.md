@@ -154,6 +154,9 @@ verfügbaren Vorschaubilder. Die Winkelkurve und API behalten unabhängig davon 
 berechneten Messwerte. Die Auswahl verringert nur die Anzahl temporärer Bilder;
 für eine zeitlich dichte Flip-Auswertung eine Originalaufnahme starten und im
 Reiter **Auswertung** öffnen.
+Während eines externen AutoTune-Versuchs gelten für Anzeige und Bildhistorie
+zusätzlich Obergrenzen von 20 bzw. 5 FPS. Danach gelten wieder die eingestellten
+Raten. Kameramesswerte und Prüfvideo werden mit der Erfassungsrate verarbeitet.
 
 **Zeitlücke** legt die maximale Zeit zwischen zwei
 Messwerten für eine zusammenhängende Kurve fest (Standard 100 ms, einstellbar

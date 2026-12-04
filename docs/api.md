@@ -56,6 +56,15 @@ Mit Bauteilbestätigung wartet ein scharfgeschalteter Versuch auf einen mindeste
 der erkannten Bauteilposition vom Auslauf zum Einlauf beendet den aktuellen Clip
 vor dem ersten Bild des Folgeteils.
 
+Mit der Fähigkeit `presence_trial_handoff` kann ein kompakter Versuch mit
+Bauteilbestätigung und `buffer_following=true` nach einem eindeutig erkannten
+Durchlaufende für bis zu eine Sekunde Folgebilder im vorhandenen RAM-Limit halten.
+Der unmittelbar nächste Versuch kann diese Bilder per `previous_trial_id`
+übernehmen. Dafür müssen Sitzung, Kampagne, angeforderte Parametersätze und
+Kamera-/Aufnahmekonfiguration übereinstimmen. Fehlt ein zusammenhängender
+Puffer, gilt der normale Scharfschaltablauf. Die Folgeaufnahme durchläuft
+weiterhin die Bauteilbestätigung.
+
 ## Ergebnisse und Livewerte
 
 `GET /trials/{trial_id}` liefert zunächst `pending`, `armed`, `recording` oder

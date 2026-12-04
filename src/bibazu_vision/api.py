@@ -29,6 +29,8 @@ class TrialRequest(StrictModel):
     storage_profile: Literal["review_video_v1"] | None = None
     output_directory: str | None = None
     presence_confirm_seconds: Annotated[float, Field(ge=0.05, le=0.5)] | None = None
+    buffer_following: bool = False
+    previous_trial_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
 
 class Measurement(BaseModel):
@@ -103,6 +105,7 @@ class VisionApi(QObject):
             "review_video_v1": True,
             "direct_trial_output": True,
             "qualified_presence_start": True,
+            "presence_trial_handoff": True,
             "angle_semantics": "image_plane_axis_modulo_180_degrees",
         }
 

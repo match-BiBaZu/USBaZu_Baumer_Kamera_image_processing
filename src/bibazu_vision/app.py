@@ -1285,18 +1285,19 @@ class MainWindow(QMainWindow):
             self.show_live_measurement(snapshot)
         status = snapshot["status"]
         state = getattr(status, "state", "?")
+        external_trial = self.worker.api_capture.busy()
         self.timed_button.setEnabled(
             state == "idle"
-            and not self.worker.api_capture.busy()
+            and not external_trial
             and (self.worker.demo or self.camera_mode.currentData() == "live")
         )
         timed_active = getattr(status, "timed_active", False)
         self.arm_button.setEnabled(not timed_active)
         self.trigger_button.setEnabled(not timed_active)
         self.processing_group.setEnabled(
-            state not in {"waiting", "moving"} and not self.worker.api_capture.busy()
+            state not in {"waiting", "moving"} and not external_trial
         )
-        self.capture_group.setEnabled(not self.worker.api_capture.busy())
+        self.capture_group.setEnabled(not external_trial)
         reason = getattr(status, "reason", "") or ""
         error = getattr(status, "error", "")
         state_text = {
@@ -1382,6 +1383,11 @@ class MainWindow(QMainWindow):
         timestamp = snapshot["timestamp"]
         display_fps = self.preview_fps.currentData()
         history_fps = self.history_fps.currentData()
+        # Training already records a separate review video. Keep measurement throughput
+        # ahead of Qt overlays and the JPEG preview archive while its trial is active.
+        if external_trial:
+            display_fps = min(display_fps, 20)
+            history_fps = min(history_fps or 5, 5)
         display_due = (
             display_fps > 0
             and (

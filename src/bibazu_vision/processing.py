@@ -179,6 +179,8 @@ class FrameProcessor:
         self.config = config if config is not None else ProcessingConfig()
         _validate(self.config)
         self._background: np.ndarray | None = None
+        self._background_roi: np.ndarray | None = None
+        self._background_key: tuple[int, ...] | None = None
         self._previous: np.ndarray | None = None
         self._previous_key: tuple[int, ...] | None = None
         self._kernel = np.ones((3, 3), np.uint8)
@@ -189,11 +191,13 @@ class FrameProcessor:
 
     def set_background(self, image: np.ndarray) -> None:
         self._background = _gray(image).copy()
+        self._background_roi = self._background_key = None
         self._previous = None
         self._previous_key = None
 
     def clear_background(self) -> None:
         self._background = None
+        self._background_roi = self._background_key = None
         self._previous = None
         self._previous_key = None
 
@@ -209,7 +213,8 @@ class FrameProcessor:
             max(1, round(source_width * self.config.scale)),
             max(1, round(source_height * self.config.scale)),
         )
-        if target_size != (source_width, source_height):
+        resized = target_size != (source_width, source_height)
+        if resized:
             working = cv2.resize(crop, target_size, interpolation=cv2.INTER_AREA)
         else:
             working = crop
@@ -222,8 +227,10 @@ class FrameProcessor:
         if self._previous is not None and self._previous_key == key:
             change = cv2.absdiff(working, self._previous)
             motion_threshold = max(5.0, min(25.0, self.config.threshold))
-            motion = float(np.count_nonzero(change > motion_threshold) / change.size)
-        self._previous = working.copy()
+            cv2.threshold(change, motion_threshold, 255, cv2.THRESH_BINARY, dst=change)
+            motion = cv2.countNonZero(change) / change.size
+        # A resized frame belongs to the processor. A full-size crop aliases its caller.
+        self._previous = working if resized else working.copy()
         self._previous_key = key
 
         if self._background is not None:
@@ -231,18 +238,20 @@ class FrameProcessor:
                 raise ValueError(
                     "Background size differs from camera image; capture a new background."
                 )
-            background = self._background[y0:y1, x0:x1]
-            if target_size != (source_width, source_height):
-                background = cv2.resize(background, target_size, interpolation=cv2.INTER_AREA)
-            difference = cv2.absdiff(working, background)
-            _, binary = cv2.threshold(difference, self.config.threshold, 255, cv2.THRESH_BINARY)
+            if self._background_key != key:
+                background = self._background[y0:y1, x0:x1]
+                if resized:
+                    background = cv2.resize(background, target_size, interpolation=cv2.INTER_AREA)
+                self._background_roi, self._background_key = background, key
+            binary = cv2.absdiff(working, self._background_roi)
+            cv2.threshold(binary, self.config.threshold, 255, cv2.THRESH_BINARY, dst=binary)
         else:
             mode = cv2.THRESH_BINARY_INV if self.config.foreground == "dark" else cv2.THRESH_BINARY
             _, binary = cv2.threshold(working, self.config.threshold, 255, mode)
 
         # Two small morphology passes suppress sensor speckles and close tiny gaps.
-        binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, self._kernel)
-        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, self._kernel)
+        cv2.morphologyEx(binary, cv2.MORPH_OPEN, self._kernel, dst=binary)
+        cv2.morphologyEx(binary, cv2.MORPH_CLOSE, self._kernel, dst=binary)
         detection = Detection(
             mask=None, motion_fraction=motion,
             _mask_source=_MaskSource(binary, (height, width), (x0, y0, x1, y1)),

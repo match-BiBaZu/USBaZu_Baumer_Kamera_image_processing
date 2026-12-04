@@ -58,7 +58,41 @@ class ApiCapture:
                     raise ApiError(422, str(exc)) from exc
             elif request.get("output_directory") is not None:
                 raise ApiError(422, "Aufnahmeziel benötigt das Profil review_video_v1.")
-            record = {**request, "status": "pending", "error": None, "clip_path": None}
+            epoch = getattr(self.worker, "measurement_epoch", 0)
+            if request.get("buffer_following") or request.get("previous_trial_id"):
+                config = CaptureConfig(**request["capture_config"])
+                if (
+                    request.get("storage_profile") != "review_video_v1"
+                    or config.start_mode != "presence"
+                    or not config.presence_confirm_seconds
+                ):
+                    raise ApiError(
+                        422, "Folgepuffer benötigt bestätigten Bauteilstart und Prüfvideo."
+                    )
+                previous = self.trials.get(next(reversed(self.trials), None))
+                parameters = request["context"].get("parameters")
+                request = {
+                    **request,
+                    "continue_previous": bool(
+                        previous
+                        and previous["trial_id"] == request.get("previous_trial_id")
+                        and previous["run_id"] == request["run_id"]
+                        and previous["status"] == "completed"
+                        and previous.get("buffer_following")
+                        and previous["measurement_epoch"] == epoch
+                        and self.token == token
+                        and isinstance(parameters, dict)
+                        and parameters == previous["context"].get("parameters")
+                        and config == CaptureConfig(**previous["capture_config"])
+                    ),
+                }
+            record = {
+                **request,
+                "status": "pending",
+                "error": None,
+                "clip_path": None,
+                "measurement_epoch": epoch,
+            }
             self.trials[trial_id] = record
             if len(self.trials) > 256:
                 self.trials.pop(next(iter(self.trials)))
@@ -157,14 +191,21 @@ class ApiCapture:
                         or request.get("presence_confirm_seconds") is not None
                     ):
                         self.previous_config = capture.config
-                    capture.configure(CaptureConfig(**request["capture_config"]))
+                    capture.configure(
+                        CaptureConfig(**request["capture_config"]),
+                        preserve_handoff=request.get("continue_previous", False),
+                    )
                     self.worker.capture_config = capture.config
                     record["capture_config"] = dict(vars(capture.config))
                 if request.get("storage_profile") == "review_video_v1":
                     from pathlib import Path
 
                     capture.review_target = Path(request["output_directory"])
-                capture.arm(single_shot=True)
+                capture.arm(
+                    single_shot=True,
+                    buffer_following=request.get("buffer_following", False),
+                    continue_previous=request.get("continue_previous", False),
+                )
                 record.update(status="armed", start_mode=capture.config.start_mode)
             except Exception as exc:
                 record.update(status="failed", error=str(exc))
@@ -250,7 +291,7 @@ class ApiCapture:
                 record.update(status="aborted", error=self.cancel_reason)
                 self.active_id = None
             if self.active_id is None and self.previous_config is not None:
-                capture.configure(self.previous_config)
+                capture.configure(self.previous_config, preserve_handoff=True)
                 self.worker.capture_config = self.previous_config
                 self.previous_config = None
             if self.active_id is None:

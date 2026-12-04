@@ -187,14 +187,15 @@ class PipelineWorker(QThread):
                             rate_started = time.perf_counter()
                         continue
                     if name == "api_start":
+                        capture.metadata = {
+                            "capture_fps": fps,
+                            "processing": asdict(processor.config),
+                            "camera": dict(camera.diagnostics),
+                            "demo": self.demo,
+                            **self.api_capture.metadata(),
+                        }
                         self.api_capture.start(capture, value)
                         if self.api_capture.busy():
-                            capture.metadata = {
-                                "processing": asdict(processor.config),
-                                "camera": dict(camera.diagnostics),
-                                "demo": self.demo,
-                                **self.api_capture.metadata(),
-                            }
                             if self.camera_config.mode == "acquisition_trigger" and not self.demo:
                                 camera.rearm_acquisition()
                         continue

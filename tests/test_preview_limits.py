@@ -65,13 +65,17 @@ def presentation_harness(qt_app, tmp_path, monkeypatch):
     dispose(window, qt_app)
 
 
-@pytest.mark.parametrize("live_fps,history_fps,display_count,history_count", [
-    (10, 5, 10, 5), (5, 20, 5, 20), (0, -1, 0, 0), (0, 0, 0, 200),
+@pytest.mark.parametrize("live_fps,history_fps,external,display_count,history_count", [
+    (10, 5, False, 10, 5), (5, 20, False, 5, 20), (0, -1, False, 0, 0),
+    (0, 0, False, 0, 200), (60, 0, True, 20, 5), (0, -1, True, 0, 0),
+    (10, 1, True, 10, 1),
 ])
 def test_display_and_history_limits_preserve_every_measurement(
-    presentation_harness, live_fps, history_fps, display_count, history_count,
+    presentation_harness, monkeypatch, live_fps, history_fps, external,
+    display_count, history_count,
 ):
     window, send, displayed, archived = presentation_harness
+    monkeypatch.setattr(window.worker.api_capture, "busy", lambda: external)
     window.preview_fps.setCurrentIndex(window.preview_fps.findData(live_fps))
     window.history_fps.setCurrentIndex(window.history_fps.findData(history_fps))
     for index in range(200):
@@ -81,6 +85,8 @@ def test_display_and_history_limits_preserve_every_measurement(
     assert len(window.trace.samples) == history_count
     assert len(window.trace.measurements) == 200
     assert len(window.worker.api_capture.measurements(0, 8192)["measurements"]) == 200
+    assert window.preview_settings()["live_fps"] == live_fps
+    assert window.preview_settings()["history_fps"] == history_fps
     assert window.angle_label.text() == "+12.00 °"
 
 

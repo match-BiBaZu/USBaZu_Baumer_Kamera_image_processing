@@ -217,6 +217,7 @@ class CaptureManager:
 
     _FRAME_OVERHEAD = 512
     _CLEAR_SECONDS = 0.05
+    _HANDOFF_SECONDS = 1.0
 
     def __init__(self, config: CaptureConfig, output_dir: str | Path):
         self.config = config
@@ -232,6 +233,8 @@ class CaptureManager:
         self._closed = False
         self._armed = False
         self._single_shot = False
+        self._buffer_following = False
+        self._handoff_start: float | None = None
         self._active: _Capture | None = None
         self._pre_roll: deque[_Frame] = deque()
         self._bytes = 0
@@ -300,6 +303,7 @@ class CaptureManager:
             self._ensure_open()
             if self._armed or self._active is not None or self._pending:
                 raise RuntimeError("Zeitaufnahme nur bei beendeter, entschärfter Aufzeichnung.")
+            self._discard_handoff()
             self._clear_pre_roll()
             self._armed = True
             self._single_shot = True
@@ -317,27 +321,45 @@ class CaptureManager:
             self._jobs.put_nowait(capture)
             return self._status()
 
-    def arm(self, now: float | None = None, *, single_shot: bool = False) -> CaptureStatus:
+    def arm(
+        self, now: float | None = None, *, single_shot: bool = False,
+        buffer_following: bool = False, continue_previous: bool = False,
+    ) -> CaptureStatus:
         with self._lock:
             self._ensure_open()
             if self._active is not None and self._active.duration_seconds is not None:
                 return self._status()
             self._armed = True
             self._single_shot = single_shot
+            self._buffer_following = buffer_following
             self._presence_candidate = None
+            replay = continue_previous and self._handoff_start is not None
             self._presence_needs_clear = (
                 single_shot
                 and self.config.start_mode == "presence"
                 and self.config.presence_confirm_seconds > 0
+                and not replay
                 and not self._picture_is_clear()
             )
             if self._presence_needs_clear:
                 self._clear_pre_roll()
             self._reason = None
             self._error = None
+            if replay:
+                # The previous passage ended cleanly. Replay the original next frames
+                # through the usual qualification, presence and memory checks.
+                frames, self._pre_roll = self._pre_roll, deque()
+                self._handoff_start = self._last_timestamp = self._clear_since = None
+                while frames:
+                    frame = frames.popleft()
+                    self._release(frame)
+                    if self._armed or self._handoff_start is not None:
+                        self.ingest(frame.image, frame.timestamp, frame.frame_id, frame.measurement)
+            else:
+                self._discard_handoff()
             return self._status()
 
-    def configure(self, config: CaptureConfig) -> CaptureStatus:
+    def configure(self, config: CaptureConfig, *, preserve_handoff=False) -> CaptureStatus:
         """Apply next-capture settings only when no capture or write is pending."""
         with self._lock:
             self._ensure_open()
@@ -345,7 +367,9 @@ class CaptureManager:
                 raise RuntimeError("configuration requires capture and writer to be idle")
             if config.writer_queue_depth != self.config.writer_queue_depth:
                 raise ValueError("writer_queue_depth cannot change after construction")
-            self._clear_pre_roll()
+            if not preserve_handoff or self._handoff_start is None:
+                self._handoff_start = None
+                self._clear_pre_roll()
             self._pre_roll_truncated = 0
             self._presence_candidate = None
             self.config = config
@@ -359,11 +383,13 @@ class CaptureManager:
             if self._active is not None:
                 self._finish("manual_stop", self._last_timestamp or self._active.start)
             self._clear_pre_roll()
+            self._handoff_start = None
             return self._status()
 
     def trigger(self, now: float | None = None) -> CaptureStatus:
         with self._lock:
             self._ensure_open()
+            self._discard_handoff()
             self._armed = True
             stamp = self._clock(now)
             self._trim_pre_roll(stamp)
@@ -378,6 +404,7 @@ class CaptureManager:
             if self._active is not None:
                 self._finish(reason, self._last_timestamp or self._active.start, aborted=True)
             self._clear_pre_roll()
+            self._handoff_start = None
             return self._status()
 
     def _qualified_presence(self, stamp, measurement):
@@ -501,6 +528,12 @@ class CaptureManager:
         present = measurement["present"]
         with self._lock:
             self._ensure_open()
+            if self._handoff_start is not None and (
+                self._last_timestamp is None
+                or not 0 < timestamp - self._last_timestamp <= self._CLEAR_SECONDS + 1e-9
+                or self._last_shape != image.shape
+            ):
+                self._discard_handoff()
             if (
                 present
                 or self._last_timestamp is None
@@ -522,8 +555,10 @@ class CaptureManager:
                 self._presence_candidate = None
             self._last_timestamp = timestamp
             self._last_shape = image.shape
-            self._trim_pre_roll(timestamp)
+            if self._handoff_start is None:
+                self._trim_pre_roll(timestamp)
             if not self._armed:
+                self._buffer_handoff_frame(image, timestamp, frame_id, measurement)
                 return self._status()
             timed = self._active is not None and self._active.duration_seconds is not None
             if timed and timestamp >= self._active.start + self._active.duration_seconds:
@@ -554,7 +589,8 @@ class CaptureManager:
                     and timestamp - capture.start < self.config.max_seconds
                     and self._next_part_entered(capture, timestamp, measurement)
                 ):
-                    self._finish("part_left", timestamp)
+                    self._finish("part_left", timestamp, entry_jump=True)
+                    self._buffer_handoff_frame(image, timestamp, frame_id, measurement)
                     return self._status()
                 if not self._append_frame(image, timestamp, frame_id, measurement, active=True):
                     self._active.dropped_frames += 1
@@ -580,8 +616,14 @@ class CaptureManager:
 
     def poll(self, now: float | None = None) -> CaptureStatus:
         with self._lock:
+            stamp = self._clock(now)
             if self._active is not None:
-                self._check_end(self._clock(now))
+                self._check_end(stamp)
+            if (
+                self._handoff_start is not None
+                and stamp - self._handoff_start > self._HANDOFF_SECONDS
+            ):
+                self._discard_handoff()
             return self._status()
 
     def wait_until_saved(self, timeout: float | None = None) -> bool:
@@ -681,6 +723,23 @@ class CaptureManager:
         while self._pre_roll:
             self._release(self._pre_roll.popleft())
 
+    def _discard_handoff(self):
+        if self._handoff_start is not None:
+            self._handoff_start = None
+            self._clear_pre_roll()
+
+    def _buffer_handoff_frame(self, image, timestamp, frame_id, measurement):
+        if self._handoff_start is None:
+            return
+        required = image.nbytes + self._FRAME_OVERHEAD
+        if (
+            timestamp - self._handoff_start > self._HANDOFF_SECONDS
+            or self._bytes + required > int(self.config.max_memory_mb * 1024 * 1024)
+        ):
+            self._discard_handoff()
+        else:
+            self._append_frame(image, timestamp, frame_id, measurement, active=False)
+
     def _trim_pre_roll(self, now: float) -> None:
         cutoff = now - self.config.pre_roll_seconds
         while self._pre_roll and self._pre_roll[0].timestamp < cutoff:
@@ -723,7 +782,9 @@ class CaptureManager:
         ):
             self._finish("part_left", now)
 
-    def _finish(self, reason: str, stamp: float, *, aborted: bool = False) -> None:
+    def _finish(
+        self, reason: str, stamp: float, *, aborted: bool = False, entry_jump: bool = False
+    ) -> None:
         capture = self._active
         assert capture is not None
         capture.end = max(capture.start, stamp)
@@ -733,6 +794,13 @@ class CaptureManager:
         self._reason = reason
         if self._single_shot:
             self._armed = False
+            if (
+                self._buffer_following
+                and reason == "part_left"
+                and not aborted
+                and (entry_jump or self._picture_is_clear())
+            ):
+                self._handoff_start = stamp
         if capture.duration_seconds is not None or capture.review_target is not None:
             self._saved.notify_all()
             return

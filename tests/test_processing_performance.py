@@ -18,6 +18,37 @@ from bibazu_vision.processing import Detection, FrameProcessor, ProcessingConfig
 from bibazu_vision.recording import CaptureConfig, CaptureManager, load_clip
 
 
+def test_cached_background_matches_fresh_processing_after_reference_or_roi_change(monkeypatch):
+    config = ProcessingConfig(roi=(10, 10, 320, 280), scale=0.5)
+    processor = FrameProcessor(config)
+    background = np.full((320, 360), 230, np.uint8)
+    image = silhouette(17, irregular=True)
+    processor.set_background(background)
+    resize = cv2.resize
+    background_resizes = []
+
+    def tracked(source, *args, **kwargs):
+        if np.shares_memory(source, processor._background):
+            background_resizes.append(source.shape)
+        return resize(source, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "resize", tracked)
+    for change in (None, None, "geometry", "reference"):
+        if change == "geometry":
+            config.roi = (24, 18, 320, 280)
+            config.scale = 0.4
+        elif change == "reference":
+            background = image.copy()
+            processor.set_background(background)
+        cached = processor.process(image)
+        fresh = FrameProcessor(replace(config))
+        fresh.set_background(background)
+        expected = fresh.process(image)
+        assert cached.angle_deg == expected.angle_deg
+        np.testing.assert_array_equal(cached.get_mask(), expected.get_mask())
+    assert len(background_resizes) == 3
+
+
 @pytest.mark.parametrize("scale", [1.0, 0.5, 0.25])
 def test_mask_is_built_once_for_contour_only_and_retains_its_original_geometry(monkeypatch, scale):
     config = ProcessingConfig(roi=(60, 60, 260, 230), scale=scale, method="pca")

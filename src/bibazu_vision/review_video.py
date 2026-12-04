@@ -172,6 +172,7 @@ def persist_video(manager, capture):
     temporary.mkdir(exist_ok=False)
     rows = []
     writer = None
+    gray_video = False
     media = {"format": "mp4v", "state": "failed", "file": "review.mp4", "error": None}
     previous_id = None
     frame_gaps = 0
@@ -228,6 +229,9 @@ def persist_video(manager, capture):
                             fps = float(fps) if isinstance(fps, (int, float)) else 0
                             if not math.isfinite(fps) or fps <= 0:
                                 fps = 30.0
+                            # Keep the MPEG-4 time base representable by FFmpeg. Arbitrary
+                            # measured rates can fall back to a writer that flushes at close.
+                            fps = max(0.1, round(fps, 1))
                             media.update(
                                 crop_xywh=[x, y, w, h],
                                 image_size=list(size),
@@ -235,29 +239,43 @@ def persist_video(manager, capture):
                                 scale_xy=[sw / w, sh / h],
                                 fps=fps,
                             )
-                            writer = cv2.VideoWriter(
-                                str(temporary / "review.mp4"),
-                                cv2.VideoWriter_fourcc(*"mp4v"),
-                                fps,
-                                size,
-                            )
+                            video_path = str(temporary / "review.mp4")
+                            codec = cv2.VideoWriter_fourcc(*"mp4v")
+                            if frame.image.ndim == 2 or frame.image.shape[2] == 1:
+                                # Mono camera frames can go straight to FFmpeg.
+                                writer = cv2.VideoWriter(
+                                    video_path, cv2.CAP_FFMPEG, codec, fps, size, False
+                                )
+                                gray_video = writer.isOpened()
+                                if not gray_video:
+                                    writer.release()
+                                    writer = None
+                            if writer is None:
+                                writer = cv2.VideoWriter(video_path, codec, fps, size)
                             if not writer.isOpened():
                                 raise RuntimeError("MP4-Encoder nicht verfügbar")
                         x, y, w, h = media["crop_xywh"]
+                        sw, sh = media["content_size"]
                         image = cv2.resize(
                             frame.image[y : y + h, x : x + w],
-                            tuple(media["content_size"]),
+                            (sw, sh),
                             interpolation=cv2.INTER_AREA,
                         )
-                        if image.ndim == 2 or image.shape[2] == 1:
+                        if gray_video:
+                            if image.ndim == 3:
+                                image = (
+                                    image[:, :, 0] if image.shape[2] == 1
+                                    else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                                )
+                        elif image.ndim == 2 or image.shape[2] == 1:
                             image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
                         elif image.shape[2] == 4:
                             image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-                        sw, sh = media["content_size"]
                         width, height = media["image_size"]
-                        image = cv2.copyMakeBorder(
-                            image, 0, height - sh, 0, width - sw, cv2.BORDER_REPLICATE
-                        )
+                        if width != sw or height != sh:
+                            image = cv2.copyMakeBorder(
+                                image, 0, height - sh, 0, width - sw, cv2.BORDER_REPLICATE
+                            )
                         writer.write(image)
                     except Exception as exc:
                         media.update(state="failed", error=str(exc))
