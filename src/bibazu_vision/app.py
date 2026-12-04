@@ -464,7 +464,8 @@ class MainWindow(QMainWindow):
         view_heading.addWidget(self.clear_history_button)
         live_layout.addLayout(view_heading)
         self.live_view = ImageView()
-        self.live_view.setMinimumSize(320, 160)
+        # Allow the preview to yield space when the log and details are open.
+        self.live_view.setMinimumSize(320, 120)
         self.live_view.selected.connect(self.image_selection)
         live_layout.addWidget(self.live_view, 1)
         overlay_controls = QHBoxLayout()

@@ -89,7 +89,8 @@ def test_all_142_measurements_arrive_without_30hz_preview_gate(qt_app, tmp_path)
         window.trace.select_at(historical.timestamp - origin)
         wait_for(qt_app, lambda: window.live_view.source is not None)
         pinned_image = window.live_view.source.cacheKey()
-        assert "Fortlaufend -178.73°" in window.history_status.text()
+        assert window.angle_label.text() == "-178.73 ° · Historie"
+        assert "Messwinkel +1.27°" in window.history_status.text()
         assert window.trace.measurements.for_preview(historical).raw_angle == historical.angle
         for index in range(142, 146):
             send(index)
@@ -103,7 +104,8 @@ def test_all_142_measurements_arrive_without_30hz_preview_gate(qt_app, tmp_path)
         window.refresh_live()
         assert len(window.trace.samples) == 5 and len(window.trace.measurements) == 146
         window.set_language("en", persist=False)
-        assert "Continuous" in window.history_status.text()
+        assert window.angle_label.text() == "-178.73 ° · History"
+        assert "Measured angle +1.27°" in window.history_status.text()
         assert "measurements retained" in window.diagnostics_label.text()
         public = worker.api_capture.measurements(0, 2048)["measurements"]
         assert all("epoch" not in row and "_history_epoch" not in row for row in public)
