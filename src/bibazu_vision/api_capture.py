@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from itertools import islice
+from pathlib import Path
 
 from .local_api_runtime import ApiError
 from .recording import CaptureConfig, _measurement
@@ -21,6 +22,7 @@ class ApiCapture:
         self.lock = threading.RLock()
         self.trials = {}
         self.active_id = None
+        self.finalizing_id = None
         self.samples = deque(maxlen=capacity)
         self.sequence = 0
         self.lease = None
@@ -32,7 +34,7 @@ class ApiCapture:
 
     def busy(self):
         with self.lock:
-            return self.active_id is not None
+            return self.active_id is not None or self.finalizing_id is not None
 
     def create(self, request, lease, token):
         with self.lock:
@@ -59,6 +61,31 @@ class ApiCapture:
             elif request.get("output_directory") is not None:
                 raise ApiError(422, "Aufnahmeziel benötigt das Profil review_video_v1.")
             epoch = getattr(self.worker, "measurement_epoch", 0)
+            overlap_config = None
+            if request.get("overlap_save"):
+                overlap_config = CaptureConfig(**request["capture_config"])
+                if (
+                    request.get("storage_profile") != "review_video_v1"
+                    or overlap_config.start_mode != "presence"
+                    or not overlap_config.presence_confirm_seconds
+                    or request.get("buffer_following")
+                    or request.get("previous_trial_id")
+                ):
+                    raise ApiError(422, "Paralleles Speichern benötigt bestätigten Bauteilstart.")
+            if self.finalizing_id:
+                previous = self.trials[self.finalizing_id]
+                parameters = request["context"].get("parameters")
+                if not (
+                    overlap_config is not None
+                    and previous.get("successor_available")
+                    and previous["run_id"] == request["run_id"]
+                    and previous["measurement_epoch"] == epoch
+                    and self.token == token
+                    and isinstance(parameters, dict)
+                    and parameters == previous["context"].get("parameters")
+                    and overlap_config == CaptureConfig(**previous["capture_config"])
+                ):
+                    raise ApiError(409, "Speicherung des vorherigen Versuchs läuft noch.")
             if request.get("buffer_following") or request.get("previous_trial_id"):
                 config = CaptureConfig(**request["capture_config"])
                 if (
@@ -121,8 +148,6 @@ class ApiCapture:
                 result["clip_path"] = str(recovered)
         if result["status"] in TERMINAL and result["clip_path"]:
             # Completed folders are published atomically by the existing writer.
-            from pathlib import Path
-
             from .review_video import finalize_pending
 
             path = finalize_pending(result["clip_path"])
@@ -179,16 +204,26 @@ class ApiCapture:
                 self.lease.require(self.token)
                 if self.cancel_reason:
                     raise ApiError(409, self.cancel_reason)
-                if capture.status.state != "idle" or capture.status.writer_pending:
+                status = capture.status
+                overlap = (
+                    request.get("overlap_save")
+                    and self.finalizing_id is not None
+                    and status.state == "saving"
+                    and status.writer_pending < capture.config.writer_queue_depth
+                )
+                if not overlap and (status.state != "idle" or status.writer_pending):
                     raise ApiError(
                         409, "Manuelle Aufnahme zuerst entschärfen und Speicherung abwarten."
                     )
                 self.started = time.monotonic()
                 self.seen_result = capture.completed_clips[-1] if capture.completed_clips else None
-                if request.get("capture_config"):
+                if request.get("capture_config") and not overlap:
                     if (
-                        request.get("start_mode") is not None
-                        or request.get("presence_confirm_seconds") is not None
+                        self.previous_config is None
+                        and (
+                            request.get("start_mode") is not None
+                            or request.get("presence_confirm_seconds") is not None
+                        )
                     ):
                         self.previous_config = capture.config
                     capture.configure(
@@ -196,17 +231,18 @@ class ApiCapture:
                         preserve_handoff=request.get("continue_previous", False),
                     )
                     self.worker.capture_config = capture.config
-                    record["capture_config"] = dict(vars(capture.config))
+                record["capture_config"] = dict(vars(capture.config))
                 if request.get("storage_profile") == "review_video_v1":
-                    from pathlib import Path
-
                     capture.review_target = Path(request["output_directory"])
                 capture.arm(
                     single_shot=True,
                     buffer_following=request.get("buffer_following", False),
                     continue_previous=request.get("continue_previous", False),
+                    overlap_save=request.get("overlap_save", False),
                 )
                 record.update(status="armed", start_mode=capture.config.start_mode)
+                if request.get("overlap_save"):
+                    record["ready_for_pulse"] = capture.ready_for_presence()
             except Exception as exc:
                 record.update(status="failed", error=str(exc))
                 self.active_id = None
@@ -223,6 +259,18 @@ class ApiCapture:
         with self.lock:
             if self.active_id:
                 self.cancel_reason = reason
+
+    def abort_trial(self, trial_id):
+        with self.lock:
+            if self.active_id == trial_id:
+                self.cancel_reason = "external_abort"
+            elif self.finalizing_id == trial_id:
+                self.trials[trial_id].update(
+                    cancel_reason="external_abort", successor_available=False
+                )
+            else:
+                return False
+            return True
 
     def trigger(self, capture):
         with self.lock:
@@ -251,54 +299,91 @@ class ApiCapture:
                         **measurement,
                     }
                 )
-            if not self.active_id:
-                return
-            record = self.trials[self.active_id]
-            if record["status"] == "pending":
-                return
-            try:
-                self.lease.require(self.token)
-            except ApiError:
-                self.cancel_reason = "session_expired"
-            if time.monotonic() - self.started > record["timeout_seconds"]:
-                self.cancel_reason = "trial_timeout"
-            if self.cancel_reason:
-                capture.abort(self.cancel_reason)
-            status = capture.status
-            state = status.state
-            if state in {"waiting", "moving", "saving"}:
-                record["status"] = "saving" if state == "saving" else "recording"
-            completed = capture.completed_clips[-1] if capture.completed_clips else None
-            if (
-                completed is not None
-                and completed is not self.seen_result
-                and not status.writer_pending
-            ):
-                record.update(
-                    status="aborted"
-                    if self.cancel_reason
-                    else (
-                        "failed"
-                        if completed.error or completed.reason != "part_left"
-                        else "completed"
-                    ),
-                    error=self.cancel_reason or completed.error,
-                    stop_reason=completed.reason,
-                    clip_path=str(completed.path) if completed.path else None,
-                )
-                self.active_id = None
-            elif self.cancel_reason and state == "idle" and not status.writer_pending:
-                record.update(status="aborted", error=self.cancel_reason)
-                self.active_id = None
-            if self.active_id is None and self.previous_config is not None:
-                capture.configure(self.previous_config, preserve_handoff=True)
-                self.worker.capture_config = self.previous_config
-                self.previous_config = None
-            if self.active_id is None:
+            if self.finalizing_id:
+                record = self.trials[self.finalizing_id]
+                completed = capture.review_result(Path(record["output_directory"]))
+                if completed is not None:
+                    self.complete(record, completed, record.get("cancel_reason"))
+                    self.finalizing_id = None
+            if self.active_id:
+                self.tick_active(capture)
+            if self.active_id is None and self.finalizing_id is None:
+                if self.previous_config is not None and not capture.status.writer_pending:
+                    capture.configure(self.previous_config, preserve_handoff=True)
+                    self.worker.capture_config = self.previous_config
+                    self.previous_config = None
                 capture.review_target = None
+
+    def tick_active(self, capture):
+        record = self.trials[self.active_id]
+        if record["status"] == "pending":
+            return
+        try:
+            self.lease.require(self.token)
+        except ApiError:
+            self.cancel_reason = "session_expired"
+        if time.monotonic() - self.started > record["timeout_seconds"]:
+            self.cancel_reason = "trial_timeout"
+        if self.cancel_reason:
+            capture.abort(self.cancel_reason)
+        status = capture.status
+        state = status.state
+        if state in {"waiting", "moving", "saving"}:
+            record["status"] = "saving" if state == "saving" else "recording"
+        target = capture.review_target
+        if target is not None:
+            completed = capture.review_result(target)
+        else:
+            completed = capture.completed_clips[-1] if capture.completed_clips else None
+            if completed is self.seen_result or status.writer_pending:
+                completed = None
+        finished = capture.finished_review
+        if completed is not None:
+            self.complete(record, completed, self.cancel_reason)
+            self.active_id = None
+        elif self.cancel_reason and (
+            state == "idle"
+            or (
+                target is not None and state == "saving" and (not finished or finished[0] != target)
+            )
+        ):
+            record.update(status="aborted", error=self.cancel_reason)
+            self.active_id = None
+        elif record.get("overlap_save"):
+            record["ready_for_pulse"] = capture.ready_for_presence()
+            if (
+                state == "saving"
+                and not self.cancel_reason
+                and self.finalizing_id is None
+                and capture.config.writer_queue_depth > 1
+                and finished == (target, "part_left", False)
+                and capture.has_review_overlap_space()
+            ):
+                record["successor_available"] = True
+                self.finalizing_id, self.active_id = self.active_id, None
+
+    @staticmethod
+    def complete(record, completed, cancel_reason):
+        status = "completed"
+        if cancel_reason:
+            status = "aborted"
+        elif completed.error or completed.reason != "part_left":
+            status = "failed"
+        record.update(
+            status=status,
+            error=cancel_reason or completed.error,
+            stop_reason=completed.reason,
+            clip_path=str(completed.path) if completed.path else None,
+            successor_available=False,
+        )
 
     def shutdown(self, reason):
         with self.lock:
             if self.active_id:
                 self.trials[self.active_id].update(status="aborted", error=reason)
                 self.active_id = None
+            if self.finalizing_id:
+                self.trials[self.finalizing_id].update(
+                    status="aborted", error=reason, successor_available=False
+                )
+                self.finalizing_id = None

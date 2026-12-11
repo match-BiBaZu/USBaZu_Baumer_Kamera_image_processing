@@ -17,11 +17,12 @@ from fastapi.testclient import TestClient
 from PyQt6.QtWidgets import QApplication, QWidget
 from test_worker import FakeAcquisitionCamera
 
+from bibazu_vision import review_video
 from bibazu_vision import worker as worker_module
 from bibazu_vision.api import VisionApi
 from bibazu_vision.api_capture import ApiCapture
 from bibazu_vision.camera import CameraConfig
-from bibazu_vision.local_api_runtime import SessionLease
+from bibazu_vision.local_api_runtime import ApiError, SessionLease
 from bibazu_vision.processing import ProcessingConfig
 from bibazu_vision.recording import CaptureConfig, CaptureManager
 
@@ -401,6 +402,140 @@ def test_buffered_passage_is_used_only_by_its_following_trial(tmp_path, handoff)
             f["frame_id"] for f in second["measurements"]
         }
     finally:
+        manager.close()
+
+
+@pytest.mark.parametrize(
+    "blocked_stage,abort_next",
+    [("video_check", False), ("video_check", True), ("frames", False), ("low_ram", False)],
+)
+def test_next_trial_can_record_during_preceding_video_write(
+    tmp_path, monkeypatch, blocked_stage, abort_next
+):
+    queue = deque()
+    initial = CaptureConfig(
+        start_mode="motion",
+        quiet_seconds=0.07,
+        max_memory_mb=0.11 if blocked_stage == "low_ram" else 256,
+    )
+    worker = SimpleNamespace(
+        capture_config=initial, command=lambda _name, value: queue.append(value) or True
+    )
+    manager = CaptureManager(initial, tmp_path)
+    api = ApiCapture(worker)
+    lease = SessionLease()
+    token = lease.acquire()["session_id"]
+    config = asdict(initial) | {"start_mode": "presence", "presence_confirm_seconds": 0.05}
+    checking_video, release_video = threading.Event(), threading.Event()
+    video_capture = review_video.cv2.VideoCapture
+    persist = manager._persist
+
+    def wait_for_release():
+        checking_video.set()
+        if not release_video.wait(10):
+            raise TimeoutError("Test did not release first video")
+
+    def check_video(path):
+        if str(tmp_path / "first") in path:
+            wait_for_release()
+        return video_capture(path)
+
+    def write_video(capture):
+        if capture.review_target == tmp_path / "first":
+            wait_for_release()
+        return persist(capture)
+
+    if blocked_stage == "video_check":
+        monkeypatch.setattr(review_video.cv2, "VideoCapture", check_video)
+    else:
+        monkeypatch.setattr(manager, "_persist", write_video)
+
+    def start(trial_id, pressure=2000):
+        destination = tmp_path / trial_id
+        destination.mkdir(exist_ok=True)
+        (destination / "capture-request.json").write_text(json.dumps({
+            "format": "review_video_v1", "run_id": "series", "trial_id": trial_id,
+        }))
+        api.create({
+            "run_id": "series", "trial_id": trial_id, "timeout_seconds": 60,
+            "context": {"parameters": {"pressure": pressure}}, "start_mode": "presence",
+            "presence_confirm_seconds": 0.05, "storage_profile": "review_video_v1",
+            "output_directory": str(destination), "capture_config": config, "overlap_save": True,
+        }, lease, token)
+        manager.metadata = {"capture_fps": 100, **api.metadata()}
+        api.start(manager, queue.popleft())
+
+    image = np.full((32, 48), 185, dtype=np.uint8)
+    clear = {"present": False}
+    visible = {
+        "present": True, "angle_deg": 0, "confidence": 0.9, "area": 150,
+        "center": [15, 15], "box": [[5, 10], [25, 10], [25, 20], [5, 20]],
+    }
+
+    def frames(start_id, end_id, part):
+        for i in range(start_id, end_id):
+            manager.ingest(image, i * 0.01, i, part)
+            api.tick(manager)
+
+    try:
+        frames(0, 7, clear)
+        start("first")
+        frames(7, 27, visible)
+        frames(27, 38, clear)
+        assert checking_video.wait(5)
+        api.tick(manager)
+        if blocked_stage != "video_check":
+            assert manager.status.buffered_frames > 0
+        if blocked_stage == "low_ram":
+            assert api.get("first")["status"] == "saving"
+            assert not api.get("first").get("successor_available")
+            release_video.set()
+            assert manager.wait_until_saved(5)
+            api.tick(manager)
+            assert api.get("first")["status"] == "completed"
+            start("second")
+            assert api.get("second")["ready_for_pulse"] is True
+            return
+        assert api.get("first")["successor_available"]
+        with pytest.raises(ApiError, match="Speicherung"):
+            start("second", pressure=2100)
+        # A part already visible when arming still has to leave the field.
+        frames(38, 48, visible)
+        start("second")
+        assert api.get("second")["status"] == "armed"
+        assert api.get("second")["ready_for_pulse"] is False
+        frames(48, 60, clear)
+        assert api.get("second")["ready_for_pulse"] is True
+        assert api.get("first")["status"] == "saving"
+        if abort_next:
+            assert api.abort_trial("second")
+            api.tick(manager)
+            assert api.get("second")["status"] == "aborted"
+            assert api.get("first")["status"] == "saving"
+            release_video.set()
+            assert manager.wait_until_saved(5)
+            api.tick(manager)
+            assert api.get("first")["status"] == "completed"
+            assert api.get("second")["clip_path"] is None
+            assert worker.capture_config == initial
+            return
+        frames(60, 80, visible)
+        assert api.get("second")["status"] == "recording"
+        frames(80, 92, clear)
+        assert manager.status.writer_pending == 2
+        assert api.get("second")["status"] == "saving"
+        release_video.set()
+        assert manager.wait_until_saved(5)
+        api.tick(manager)
+        first, second = api.get("first"), api.get("second")
+        assert first["status"] == second["status"] == "completed"
+        assert first["manifest"]["metadata"]["trial_id"] == "first"
+        assert second["manifest"]["metadata"]["trial_id"] == "second"
+        assert all(row["frame_id"] < 38 for row in first["measurements"])
+        assert all(row["frame_id"] >= 48 for row in second["measurements"])
+        assert worker.capture_config == initial
+    finally:
+        release_video.set()
         manager.close()
 
 

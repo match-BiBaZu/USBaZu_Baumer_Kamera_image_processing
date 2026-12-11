@@ -31,6 +31,7 @@ class TrialRequest(StrictModel):
     presence_confirm_seconds: Annotated[float, Field(ge=0.05, le=0.5)] | None = None
     buffer_following: bool = False
     previous_trial_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    overlap_save: bool = False
 
 
 class Measurement(BaseModel):
@@ -65,6 +66,8 @@ class TrialResult(BaseModel):
     clip_path: str | None = None
     manifest: dict | None = None
     measurements: list[Measurement] | None = None
+    successor_available: bool = False
+    ready_for_pulse: bool | None = None
 
 
 class VisionApi(QObject):
@@ -106,6 +109,7 @@ class VisionApi(QObject):
             "direct_trial_output": True,
             "qualified_presence_start": True,
             "presence_trial_handoff": True,
+            "review_video_overlap": True,
             "angle_semantics": "image_plane_axis_modulo_180_degrees",
         }
 
@@ -205,9 +209,8 @@ class VisionApi(QObject):
             def submit():
                 self.lease.require(x_session_id)
                 worker = self.pipeline()
-                if worker.api_capture.active_id != trial_id:
+                if not worker.api_capture.abort_trial(trial_id):
                     raise ApiError(409, "Versuch ist nicht aktiv.")
-                worker.api_capture.cancel()
                 return {"accepted": True}
 
             return invoke(submit)

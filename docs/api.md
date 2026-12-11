@@ -65,6 +65,17 @@ Kamera-/Aufnahmekonfiguration übereinstimmen. Fehlt ein zusammenhängender
 Puffer, gilt der normale Scharfschaltablauf. Die Folgeaufnahme durchläuft
 weiterhin die Bauteilbestätigung.
 
+Mit der Fähigkeit `review_video_overlap` kann der Client für ein Prüfvideo mit
+Bauteilbestätigung `overlap_save=true` anfordern. Bei `successor_available=true`
+ist der Durchlauf beendet und der Bildpuffer hat Platz für den Vorlauf sowie
+eine halbe Sekunde zusätzlicher Bilder bei der gemessenen Bildrate. Der nächste Versuch mit
+derselben Sitzung, Kampagne und Konfiguration kann dann bereits scharfgeschaltet
+werden, während das vorige Video geschrieben, geprüft und veröffentlicht wird. Jeder Versuch
+hat ein eigenes Aufnahmeziel und einen eigenen Vorlauf. `ready_for_pulse=true`
+bestätigt bei einem scharfen Versuch, dass die Kamera einen neuen Durchlauf
+annehmen kann. Für diesen Modus bleiben `buffer_following` und
+`previous_trial_id` ungesetzt.
+
 ## Ergebnisse und Livewerte
 
 `GET /trials/{trial_id}` liefert zunächst `pending`, `armed`, `recording` oder

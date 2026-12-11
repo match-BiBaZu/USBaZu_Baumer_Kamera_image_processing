@@ -85,6 +85,7 @@ class ClipSaveResult:
     frame_count: int
     dropped_frames: int
     error: str | None = None
+    review_target: Path | None = None
 
 
 @dataclass
@@ -218,6 +219,7 @@ class CaptureManager:
     _FRAME_OVERHEAD = 512
     _CLEAR_SECONDS = 0.05
     _HANDOFF_SECONDS = 1.0
+    _OVERLAP_RESERVE_SECONDS = 0.5
 
     def __init__(self, config: CaptureConfig, output_dir: str | Path):
         self.config = config
@@ -226,6 +228,7 @@ class CaptureManager:
         self.review_target: Path | None = None
         self.last_clip_path: Path | None = None
         self.completed_clips: deque[ClipSaveResult] = deque(maxlen=64)
+        self.finished_review: tuple[Path, str, bool] | None = None
         self._lock = threading.RLock()
         self._saved = threading.Condition(self._lock)
         self._jobs: queue.Queue[_Capture] = queue.Queue(config.writer_queue_depth)
@@ -234,6 +237,7 @@ class CaptureManager:
         self._armed = False
         self._single_shot = False
         self._buffer_following = False
+        self._overlap_save = False
         self._handoff_start: float | None = None
         self._active: _Capture | None = None
         self._pre_roll: deque[_Frame] = deque()
@@ -248,6 +252,7 @@ class CaptureManager:
         self._clear_since: float | None = None
         self._last_timestamp: float | None = None
         self._last_shape: tuple[int, ...] | None = None
+        self._last_frame_bytes = 0
         self._reason: str | None = None
         self._error: str | None = None
         self._thread = threading.Thread(target=self._writer, name="clip-writer", daemon=True)
@@ -269,7 +274,7 @@ class CaptureManager:
                 if self._active.motion_seen or self._active.duration_seconds is not None
                 else "waiting"
             )
-        elif self._pending:
+        elif self._pending and not (self._armed and self._overlap_save):
             state = "saving"
         else:
             state = "armed" if self._armed else "idle"
@@ -324,6 +329,7 @@ class CaptureManager:
     def arm(
         self, now: float | None = None, *, single_shot: bool = False,
         buffer_following: bool = False, continue_previous: bool = False,
+        overlap_save: bool = False,
     ) -> CaptureStatus:
         with self._lock:
             self._ensure_open()
@@ -332,6 +338,7 @@ class CaptureManager:
             self._armed = True
             self._single_shot = single_shot
             self._buffer_following = buffer_following
+            self._overlap_save = overlap_save
             self._presence_candidate = None
             replay = continue_previous and self._handoff_start is not None
             self._presence_needs_clear = (
@@ -376,9 +383,34 @@ class CaptureManager:
             self._reason = None
             return self._status()
 
+    def ready_for_presence(self) -> bool:
+        with self._lock:
+            return self._armed and self._active is None and not self._presence_needs_clear
+
+    def has_review_overlap_space(self) -> bool:
+        with self._lock:
+            if not self._bytes:
+                return True
+            fps = self.metadata.get("capture_fps")
+            if not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps <= 0:
+                return False
+            # Reserve the next clip's full pre-roll and half a second of frames
+            # while the single writer finishes the preceding clip.
+            seconds = self.config.pre_roll_seconds + self._OVERLAP_RESERVE_SECONDS
+            reserve = math.ceil(fps * seconds) * self._last_frame_bytes
+            return self._bytes + reserve <= int(self.config.max_memory_mb * 1024 * 1024)
+
+    def review_result(self, target: Path) -> ClipSaveResult | None:
+        with self._lock:
+            return next(
+                (clip for clip in reversed(self.completed_clips) if clip.review_target == target),
+                None,
+            )
+
     def disarm(self) -> CaptureStatus:
         with self._lock:
             self._armed = False
+            self._overlap_save = False
             self._presence_candidate = None
             if self._active is not None:
                 self._finish("manual_stop", self._last_timestamp or self._active.start)
@@ -400,6 +432,7 @@ class CaptureManager:
         """Stop an externally owned capture and preserve its aborted manifest."""
         with self._lock:
             self._armed = False
+            self._overlap_save = False
             self._presence_candidate = None
             if self._active is not None:
                 self._finish(reason, self._last_timestamp or self._active.start, aborted=True)
@@ -555,6 +588,7 @@ class CaptureManager:
                 self._presence_candidate = None
             self._last_timestamp = timestamp
             self._last_shape = image.shape
+            self._last_frame_bytes = image.nbytes + self._FRAME_OVERHEAD
             if self._handoff_start is None:
                 self._trim_pre_roll(timestamp)
             if not self._armed:
@@ -792,8 +826,11 @@ class CaptureManager:
         capture.aborted = aborted
         self._active = None
         self._reason = reason
+        if capture.review_target is not None:
+            self.finished_review = (capture.review_target, reason, aborted)
         if self._single_shot:
             self._armed = False
+            self._overlap_save = False
             if (
                 self._buffer_following
                 and reason == "part_left"
@@ -842,6 +879,7 @@ class CaptureManager:
                         capture.accepted_frames,
                         capture.dropped_frames,
                         error,
+                        capture.review_target,
                     )
                 )
                 for frame in capture.frames:
