@@ -48,6 +48,7 @@ class FakeAcquisitionCamera:
         self.items = queue.Queue()
         self.rearm_count = 0
         self.read_count = 0
+        self.trigger_monitor_requests = []
         self.frame_id = 0
         self.settings_calls = []
         self.settings_error = None
@@ -67,8 +68,9 @@ class FakeAcquisitionCamera:
         self.diagnostics["actual"] = {"ExposureTime": exposure_us, "AcquisitionFrameRate": fps}
         return {"exposure_us": exposure_us, "fps": fps}
 
-    def read(self, timeout=0.2):
+    def read(self, timeout=0.2, *, monitor_trigger=True):
         self.read_count += 1
+        self.trigger_monitor_requests.append(monitor_trigger)
         try:
             value = self.items.get(timeout=min(timeout, 0.01))
         except queue.Empty:
@@ -144,6 +146,16 @@ def worker_harness(qt_app, tmp_path, monkeypatch):
 def state(worker):
     snapshot = worker.snapshot()
     return snapshot["status"].state if snapshot is not None else None
+
+
+def test_presence_capture_does_not_poll_unused_hardware_trigger(qt_app, worker_harness):
+    worker, camera, failures, _ = worker_harness(
+        camera_mode="live", commands=(), start_mode="presence",
+    )
+    camera.send_frame()
+    wait_for(qt_app, lambda: worker.snapshot() is not None)
+    assert camera.trigger_monitor_requests and not any(camera.trigger_monitor_requests)
+    assert not failures
 
 
 def completed_clip(application, worker):

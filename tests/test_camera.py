@@ -240,6 +240,32 @@ def test_read_preserves_pixels_and_only_marks_a_live_input_edge_once():
     assert second.timestamp >= first.timestamp
 
 
+def test_live_read_skips_remote_input_when_unused_and_rebases_when_resumed():
+    camera = BaumerCamera(CameraConfig())
+    camera._opened = True
+    polls = []
+
+    class CountingLine:
+        state = True
+
+        @property
+        def value(self):
+            polls.append(self.state)
+            return self.state
+
+    camera._last_line_state = False
+    camera._line_node = CountingLine()
+    camera._acquirer = SimpleNamespace(fetch=lambda **kwargs: RecycledBuffer(42))
+    assert not camera.read(monitor_trigger=False).triggered
+    assert polls == []
+    assert not camera.read().triggered  # Ignore the edge while monitoring was paused.
+    assert polls == [True, True]
+    camera._line_node.state = False
+    assert not camera.read().triggered
+    camera._line_node.state = True
+    assert camera.read().triggered
+
+
 def test_acquisition_trigger_marks_only_first_frame_until_rearmed():
     camera = BaumerCamera(CameraConfig(mode="acquisition_trigger"))
     camera._opened = True

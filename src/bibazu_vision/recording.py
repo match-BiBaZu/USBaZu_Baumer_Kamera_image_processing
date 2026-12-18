@@ -169,6 +169,8 @@ def _measurement(detection: Any) -> dict[str, Any]:
         "area",
         "touching_border",
         "processing_ms",
+        "camera_read_ms",
+        "trigger_poll_ms",
         "motion_fraction",
         "motion_ratio",
         "motion_score",
@@ -541,6 +543,8 @@ class CaptureManager:
         frame_id: int | str | None,
         detection: Any,
         triggered: bool = False,
+        *,
+        copy_image: bool = True,
     ) -> CaptureStatus:
         timestamp = float(timestamp)
         if not math.isfinite(timestamp):
@@ -592,7 +596,9 @@ class CaptureManager:
             if self._handoff_start is None:
                 self._trim_pre_roll(timestamp)
             if not self._armed:
-                self._buffer_handoff_frame(image, timestamp, frame_id, measurement)
+                self._buffer_handoff_frame(
+                    image, timestamp, frame_id, measurement, copy_image=copy_image
+                )
                 return self._status()
             timed = self._active is not None and self._active.duration_seconds is not None
             if timed and timestamp >= self._active.start + self._active.duration_seconds:
@@ -624,9 +630,13 @@ class CaptureManager:
                     and self._next_part_entered(capture, timestamp, measurement)
                 ):
                     self._finish("part_left", timestamp, entry_jump=True)
-                    self._buffer_handoff_frame(image, timestamp, frame_id, measurement)
+                    self._buffer_handoff_frame(
+                        image, timestamp, frame_id, measurement, copy_image=copy_image
+                    )
                     return self._status()
-                if not self._append_frame(image, timestamp, frame_id, measurement, active=True):
+                if not self._append_frame(
+                    image, timestamp, frame_id, measurement, active=True, copy_image=copy_image
+                ):
                     self._active.dropped_frames += 1
                     self._dropped_frames += 1
                     if timed:
@@ -645,7 +655,9 @@ class CaptureManager:
                         capture.motion_seen = True
                 self._check_end(timestamp)
             elif self.config.pre_roll_seconds > 0:
-                self._append_frame(image, timestamp, frame_id, measurement, active=False)
+                self._append_frame(
+                    image, timestamp, frame_id, measurement, active=False, copy_image=copy_image
+                )
             return self._status()
 
     def poll(self, now: float | None = None) -> CaptureStatus:
@@ -723,6 +735,7 @@ class CaptureManager:
         measurement: dict[str, Any],
         *,
         active: bool,
+        copy_image: bool = True,
     ) -> bool:
         required = image.nbytes + self._FRAME_OVERHEAD
         limit = int(self.config.max_memory_mb * 1024 * 1024)
@@ -734,7 +747,12 @@ class CaptureManager:
             if not active:
                 self._pre_roll_truncated += 1
             return False
-        snapshot = np.array(image, copy=True, order="C")
+        # A camera-owned frame is already separate from the recycled GenTL buffer.
+        # Public callers retain the original copy semantics unless they transfer ownership.
+        if copy_image or not image.flags.owndata or not image.flags.c_contiguous:
+            snapshot = np.array(image, copy=True, order="C")
+        else:
+            snapshot = image
         snapshot.flags.writeable = False
         frame = _Frame(snapshot, timestamp, _scalar(frame_id), measurement, required)
         self._bytes += required
@@ -762,7 +780,7 @@ class CaptureManager:
             self._handoff_start = None
             self._clear_pre_roll()
 
-    def _buffer_handoff_frame(self, image, timestamp, frame_id, measurement):
+    def _buffer_handoff_frame(self, image, timestamp, frame_id, measurement, *, copy_image=True):
         if self._handoff_start is None:
             return
         required = image.nbytes + self._FRAME_OVERHEAD
@@ -772,7 +790,9 @@ class CaptureManager:
         ):
             self._discard_handoff()
         else:
-            self._append_frame(image, timestamp, frame_id, measurement, active=False)
+            self._append_frame(
+                image, timestamp, frame_id, measurement, active=False, copy_image=copy_image
+            )
 
     def _trim_pre_roll(self, now: float) -> None:
         cutoff = now - self.config.pre_roll_seconds

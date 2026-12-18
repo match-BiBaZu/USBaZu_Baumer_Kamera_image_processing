@@ -220,8 +220,8 @@ def test_real_worker_crops_legacy_background_and_translates_reference_once(
     cameras = []
 
     class CroppedCamera(FakeAcquisitionCamera):
-        def read(self, timeout=0.2):
-            frame = super().read(timeout)
+        def read(self, timeout=0.2, *, monitor_trigger=True):
+            frame = super().read(timeout, monitor_trigger=monitor_trigger)
             return replace(frame, image=frame.image[8:-8].copy()) if frame is not None else None
 
     def factory(config):

@@ -173,6 +173,7 @@ def persist_video(manager, capture):
     rows = []
     writer = None
     gray_video = False
+    resize_interpolation = cv2.INTER_AREA
     media = {"format": "mp4v", "state": "failed", "file": "review.mp4", "error": None}
     previous_id = None
     frame_gaps = 0
@@ -223,6 +224,10 @@ def persist_video(manager, capture):
                             if min(w, h) <= 0:
                                 raise ValueError("Invalid review ROI")
                             scale = min(1.0, 960 / max(w, h))
+                            # The review video is a display representation. Moderate
+                            # downscaling with linear interpolation reduces writer CPU load.
+                            if scale >= 0.5:
+                                resize_interpolation = cv2.INTER_LINEAR
                             sw, sh = max(2, round(w * scale)), max(2, round(h * scale))
                             size = (sw + sw % 2, sh + sh % 2)
                             fps = capture.metadata.get("capture_fps", 0)
@@ -259,7 +264,7 @@ def persist_video(manager, capture):
                         image = cv2.resize(
                             frame.image[y : y + h, x : x + w],
                             (sw, sh),
-                            interpolation=cv2.INTER_AREA,
+                            interpolation=resize_interpolation,
                         )
                         if gray_video:
                             if image.ndim == 3:

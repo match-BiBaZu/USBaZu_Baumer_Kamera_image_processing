@@ -186,6 +186,18 @@ def test_snapshot_immutable_originals_and_overlay_metadata_round_trip(managers, 
     assert not list(clip.path.parent.glob("*.tmp"))
 
 
+def test_camera_owned_frame_is_retained_without_a_second_copy(managers):
+    manager = managers(pre_roll_seconds=0)
+    manager.arm()
+    image = frame(17)
+    manager.ingest(image, 0.0, 1, detection(), copy_image=False)
+    assert manager._active.frames[0].image is image
+    assert not image.flags.writeable
+    manager.disarm()
+    clip = saved(manager)
+    np.testing.assert_array_equal(clip.frames[0], frame(17))
+
+
 def test_memory_overflow_is_explicit_and_persists_retained_frames(managers):
     # Each tiny frame reserves its pixels and 512 bytes for bounded metadata.
     manager = managers(pre_roll_seconds=0, max_memory_mb=0.0012)

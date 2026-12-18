@@ -28,7 +28,7 @@ class DemoCamera:
         cv2.line(image, (0, 410), (799, 370), 130, 2)
         return image
 
-    def read(self, timeout=0.5):
+    def read(self, timeout=0.5, *, monitor_trigger=True):
         now = time.perf_counter()
         if now < self.deadline:
             time.sleep(min(self.deadline - now, timeout))

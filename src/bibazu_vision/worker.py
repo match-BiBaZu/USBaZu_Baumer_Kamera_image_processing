@@ -309,11 +309,19 @@ class PipelineWorker(QThread):
                             self.capture_config = capture.config
                         except (ValueError, RuntimeError) as exc:
                             self.message.emit(f"Aufzeichnungseinstellungen: {exc}")
-                if capture.status.state == "idle":
+                capture_status = capture.status
+                if capture_status.state == "idle":
                     self.camera_idle.set()
                 else:
                     self.camera_idle.clear()
-                current = camera.read(timeout=0.2)
+                read_started = time.perf_counter()
+                current = camera.read(
+                    timeout=0.2,
+                    monitor_trigger=(
+                        capture.config.start_mode == "hardware" and not capture_status.timed_active
+                    ),
+                )
+                read_ms = (time.perf_counter() - read_started) * 1000
                 if current is None:
                     previous_state = capture.status.state
                     status = capture.poll(time.perf_counter())
@@ -372,6 +380,8 @@ class PipelineWorker(QThread):
                     frame_gaps += frame.frame_id - previous_id - 1
                 previous_id = frame.frame_id
                 detection = processor.process(frame.image)
+                detection.camera_read_ms = read_ms
+                detection.trigger_poll_ms = frame.trigger_poll_ms
                 capture.metadata = {
                     "capture_fps": fps,
                     "processing": asdict(processor.config),
@@ -386,6 +396,7 @@ class PipelineWorker(QThread):
                     frame.frame_id,
                     detection,
                     triggered=frame.triggered,
+                    copy_image=False,
                 )
                 report_recording_error(status)
                 self.api_capture.tick(capture, frame, detection)

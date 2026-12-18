@@ -35,6 +35,7 @@ class CameraFrame:
     timestamp: float
     frame_id: int
     triggered: bool = False
+    trigger_poll_ms: float = 0.0
 
 
 class CameraSettingsError(RuntimeError):
@@ -160,6 +161,7 @@ class BaumerCamera:
         self._line_node: Any = None
         self._counter_node: Any = None
         self._last_counter_value: int | None = None
+        self._trigger_monitor_paused = False
         self._counter_restore: tuple[str, dict[str, Any]] | None = None
         self._opened = False
         self.diagnostics: dict[str, Any] = {"warnings": []}
@@ -475,6 +477,7 @@ class BaumerCamera:
         self._first_acquisition_frame = True
         self._last_line_state = None
         self._last_counter_value = None
+        self._trigger_monitor_paused = False
         self._counter_node = None
         self._counter_restore = None
         try:
@@ -708,10 +711,17 @@ class BaumerCamera:
             f"verfügbare Linien: {lines}."
         )
 
-    def read(self, timeout: float = 0.5) -> CameraFrame | None:
+    def read(self, timeout: float = 0.5, *, monitor_trigger=True) -> CameraFrame | None:
         if not self._opened:
             raise RuntimeError("Kamera ist nicht geöffnet.")
         try:
+            if monitor_trigger and self._trigger_monitor_paused:
+                # Ignore edges that occurred while a non-hardware capture mode was active.
+                if self._counter_node is not None:
+                    self._last_counter_value = int(self._counter_node.value)
+                if self._line_node is not None:
+                    self._last_line_state = bool(self._line_node.value)
+                self._trigger_monitor_paused = False
             with self._acquirer.fetch(timeout=max(0.001, float(timeout))) as buffer:
                 image = convert_component(buffer.payload.components[0])
                 timestamp = time.perf_counter()
@@ -720,31 +730,38 @@ class BaumerCamera:
                     frame_id = int(buffer.frame_id)
                 except Exception:
                     frame_id = self._sequence
-                triggered = self.config.mode == "frame_trigger"
-                if self.config.mode == "acquisition_trigger":
-                    triggered = self._first_acquisition_frame
-                    self._first_acquisition_frame = False
-                elif self._counter_node is not None:
-                    count = int(self._counter_node.value)
-                    previous = self._last_counter_value
-                    self._last_counter_value = count
-                    triggered = previous is not None and count != previous
-                    if triggered:
-                        counter_info = self.diagnostics["counter"]
-                        increments = (count - previous) % counter_info["duration"]
-                        counter_info["observed_increments"] += increments
-                elif self._line_node is not None:
-                    state = bool(self._line_node.value)
-                    previous = self._last_line_state
-                    self._last_line_state = state
-                    if previous is not None:
-                        if self.config.trigger_activation == "RisingEdge":
-                            triggered = state and not previous
-                        elif self.config.trigger_activation == "FallingEdge":
-                            triggered = previous and not state
-                        elif self.config.trigger_activation in {"AnyEdge", "BothEdges"}:
-                            triggered = state != previous
-            return CameraFrame(image, timestamp, frame_id, triggered)
+            # Return the GenTL buffer before querying remote GenICam nodes.
+            triggered = self.config.mode == "frame_trigger"
+            poll_started = time.perf_counter()
+            if self.config.mode == "acquisition_trigger":
+                triggered = self._first_acquisition_frame
+                self._first_acquisition_frame = False
+            elif not monitor_trigger:
+                self._trigger_monitor_paused = True
+            elif self._counter_node is not None:
+                count = int(self._counter_node.value)
+                previous = self._last_counter_value
+                self._last_counter_value = count
+                triggered = previous is not None and count != previous
+                if triggered:
+                    counter_info = self.diagnostics["counter"]
+                    increments = (count - previous) % counter_info["duration"]
+                    counter_info["observed_increments"] += increments
+            elif self._line_node is not None:
+                state = bool(self._line_node.value)
+                previous = self._last_line_state
+                self._last_line_state = state
+                if previous is not None:
+                    if self.config.trigger_activation == "RisingEdge":
+                        triggered = state and not previous
+                    elif self.config.trigger_activation == "FallingEdge":
+                        triggered = previous and not state
+                    elif self.config.trigger_activation in {"AnyEdge", "BothEdges"}:
+                        triggered = state != previous
+            return CameraFrame(
+                image, timestamp, frame_id, triggered,
+                (time.perf_counter() - poll_started) * 1000 if monitor_trigger else 0.0,
+            )
         except Exception as exc:
             if "timeout" in f"{type(exc).__name__} {exc}".lower():
                 return None

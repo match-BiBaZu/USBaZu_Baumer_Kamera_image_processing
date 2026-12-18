@@ -89,6 +89,8 @@ class Detection:
     touching_border: bool = False
     motion_fraction: float = 0.0
     processing_ms: float = 0.0
+    camera_read_ms: float | None = None
+    trigger_poll_ms: float | None = None
     _mask_source: _MaskSource | None = field(default=None, repr=False)
     _mask_region: np.ndarray | None = field(default=None, repr=False)
 

@@ -279,7 +279,7 @@ def test_demo_motion_capture_persists_then_replays_and_steps(qt_app, tmp_path):
 class StaticDemo(DemoCamera):
     """Keep an irregular part stationary so repeated zeroing is deterministic."""
 
-    def read(self, timeout=0.5):
+    def read(self, timeout=0.5, *, monitor_trigger=True):
         time.sleep(0.006)
         self.frame_id += 1
         image = self.background()
@@ -315,7 +315,7 @@ def test_native_profile_does_not_hide_demo_and_is_preserved_on_close(qt_app, tmp
     profile_path.write_text(stored_profile, encoding="utf-8")
 
     class OutsideNativeROI(DemoCamera):
-        def read(self, timeout=0.5):
+        def read(self, timeout=0.5, *, monitor_trigger=True):
             time.sleep(0.008)
             self.frame_id += 1
             image = self.background()
@@ -326,7 +326,7 @@ def test_native_profile_does_not_hide_demo_and_is_preserved_on_close(qt_app, tmp
     class NativeStandIn(DemoCamera):
         """Exercise switching profiles without opening an actual camera."""
 
-        def read(self, timeout=0.5):
+        def read(self, timeout=0.5, *, monitor_trigger=True):
             time.sleep(0.008)
             self.frame_id += 1
             image = np.zeros((480, 640), np.uint8)
