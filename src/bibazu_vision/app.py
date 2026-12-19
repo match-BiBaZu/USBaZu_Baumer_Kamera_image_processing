@@ -309,6 +309,9 @@ class MainWindow(QMainWindow):
         self.language_button.setToolTip(
             "Switch to German" if language == "en" else "Auf Englisch umschalten"
         )
+        self.exit_margin.setToolTip(self.t(
+            "Anteil des Messbereichs an der Auslaufseite. Orange Linie im Livebild."
+        ))
         scrollbar = self.log.verticalScrollBar()
         previous = scrollbar.value()
         at_bottom = previous == scrollbar.maximum()
@@ -755,6 +758,18 @@ class MainWindow(QMainWindow):
             self.profile.get("processing", {}).get("ignore_border_touch", False)
         )
         advanced.addRow(self.ignore_border_touch)
+        self.exit_edge = QComboBox()
+        for label, edge in [
+            ("Links", "left"), ("Rechts", "right"), ("Oben", "top"), ("Unten", "bottom"),
+        ]:
+            self.exit_edge.addItem(label, edge)
+        edge = self.profile.get("processing", {}).get("exit_edge", "left")
+        self.exit_edge.setCurrentIndex(max(0, self.exit_edge.findData(edge)))
+        advanced.addRow("Auslaufseite", self.exit_edge)
+        self.exit_margin = spin(
+            self.profile.get("processing", {}).get("exit_margin_percent", 0), 0, 25, 1, " %"
+        )
+        advanced.addRow("Auslauf-Sicherheitszone (0 = aus)", self.exit_margin)
         self.reference_label = QLabel("0°-Offset: 0,00°")
         form.addRow(self.reference_label)
         self.threshold.valueChanged.connect(self.apply_processing)
@@ -764,6 +779,8 @@ class MainWindow(QMainWindow):
         self.scale.currentIndexChanged.connect(self.apply_processing)
         self.chute_angle.valueChanged.connect(self.apply_processing)
         self.ignore_border_touch.toggled.connect(self.apply_processing)
+        self.exit_edge.currentIndexChanged.connect(self.apply_processing)
+        self.exit_margin.valueChanged.connect(self.apply_processing)
         form.addRow(
             self.button(
                 "Leere Rutsche als Hintergrund aufnehmen", lambda: self.command("background")
@@ -922,6 +939,8 @@ class MainWindow(QMainWindow):
             foreground=self.foreground.currentData(),
             scale=self.scale.currentData(),
             ignore_border_touch=self.ignore_border_touch.isChecked(),
+            exit_edge=self.exit_edge.currentData(),
+            exit_margin_percent=self.exit_margin.value(),
         )
 
     def remember_camera_controls(self):
@@ -963,6 +982,7 @@ class MainWindow(QMainWindow):
             (self.threshold, processing["threshold"]),
             (self.area, processing["min_area"]),
             (self.chute_angle, processing["chute_angle_deg"]),
+            (self.exit_margin, processing["exit_margin_percent"]),
             (self.quiet, capture["quiet_seconds"]),
             (self.max_duration, capture["max_seconds"]),
             (self.memory, capture["max_memory_mb"]),
@@ -981,6 +1001,7 @@ class MainWindow(QMainWindow):
             (self.method, processing["method"]),
             (self.foreground, processing["foreground"]),
             (self.scale, processing["scale"]),
+            (self.exit_edge, processing["exit_edge"]),
             (self.start_mode, capture["start_mode"]),
         ]:
             with QSignalBlocker(widget):
@@ -1479,7 +1500,9 @@ class MainWindow(QMainWindow):
                 self.capture_quality_label,
                 "Qualität {confidence:.0%}{border}",
                 confidence=detection.confidence,
-                border=" · Randkontakt" if detection.touching_border else "",
+                border=" · Auslaufsperre" if getattr(detection, "exit_guarded", False) else (
+                    " · Randkontakt" if detection.touching_border else ""
+                ),
             )
         self.ui_text(self.capture_rate_label, "{fps:.0f} FPS", fps=snapshot["fps"])
 
@@ -1630,7 +1653,9 @@ class MainWindow(QMainWindow):
                 self.quality_label,
                 "Qualität {confidence:.0%}{border}",
                 confidence=detection.confidence,
-                border=" · Randkontakt" if detection.touching_border else "",
+                border=" · Auslaufsperre" if getattr(detection, "exit_guarded", False) else (
+                    " · Randkontakt" if detection.touching_border else ""
+                ),
             )
         self.ui_text(
             self.segmentation_label,
@@ -1735,7 +1760,9 @@ class MainWindow(QMainWindow):
         angle = measurement.get("angle_deg")
         cv2.putText(
             image,
-            "angle --" if angle is None else f"angle {angle:+.2f} deg",
+            "exit guard" if measurement.get("exit_guarded") else (
+                "angle --" if angle is None else f"angle {angle:+.2f} deg"
+            ),
             (18, 32),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.7,

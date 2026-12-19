@@ -126,6 +126,7 @@ ENGLISH = {
     "Kein geeigneter Umriss": "No suitable contour",
     "Uneindeutige Achse": "Ambiguous axis",
     "Randkontakt": "Border contact",
+    "Auslaufsperre": "Exit guard",
     "Ungültiger Messwert": "Invalid measurement",
     "Fortführung nach ungültigem Messwert neu angesetzt": (
         "Continuous angle restarted after an invalid measurement"
@@ -200,6 +201,15 @@ ENGLISH = {
         "ID {frame_id} · ID gaps {gaps} · {ms:.1f} ms · End: {reason}"
     ),
     "Randprüfung deaktivieren": "Disable border check",
+    "Auslaufseite": "Exit edge",
+    "Auslauf-Sicherheitszone (0 = aus)": "Exit safety zone (0 = off)",
+    "Anteil des Messbereichs an der Auslaufseite. Orange Linie im Livebild.": (
+        "Percentage of the measurement area at the exit edge. Orange line in live image."
+    ),
+    "Links": "Left",
+    "Rechts": "Right",
+    "Oben": "Top",
+    "Unten": "Bottom",
     "Durchlauf · Zeitlupe": "Passage · slow motion",
     "Gespeicherten Durchlauf rechts auswählen.": "Select a saved passage on the right.",
     "◀ Bild": "◀ Frame",
@@ -353,6 +363,7 @@ ENGLISH = {
     "Kein Bauteil": "No part",
     "Qualität {confidence:.0%}{border}": "Quality {confidence:.0%}{border}",
     " · Randkontakt": " · Border contact",
+    " · Auslaufsperre": " · Exit guard",
     " · {error}": " · {error}",
     "{fps:.0f} FPS · {ms:.1f} ms\nID {frame_id} · ID-Lücken {gaps}": (
         "{fps:.0f} FPS · {ms:.1f} ms\nID {frame_id} · ID gaps {gaps}"

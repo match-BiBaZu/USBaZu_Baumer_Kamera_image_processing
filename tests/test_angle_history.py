@@ -75,6 +75,7 @@ def test_discontinuities_start_at_actual_raw_angle(edit, reason):
         ({"present": False}, "no_contour"),
         ({"present": True, "axis_deg": None}, "ambiguous_axis"),
         ({"axis_deg": 40, "touching_border": True}, "border_contact"),
+        ({"axis_deg": 40, "exit_guarded": True}, "exit_guarded"),
         ({"present": None}, "invalid"),
     ],
 )

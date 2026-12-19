@@ -170,6 +170,61 @@ def test_border_touch_can_be_ignored_for_angle_measurement():
     assert abs(wrap_axis_angle(result.angle_deg)) < 1.0
 
 
+@pytest.mark.parametrize("scale", [1.0, 0.5])
+@pytest.mark.parametrize("edge", ["left", "right", "top", "bottom"])
+def test_exit_guard_latches_until_a_new_part_enters_upstream(scale, edge):
+    def frame(center):
+        image = silhouette(center=center)
+        if edge in ("right", "bottom"):
+            image = cv2.flip(image, 1)
+        return image.T.copy() if edge in ("top", "bottom") else image
+
+    processor = FrameProcessor(ProcessingConfig(
+        exit_edge=edge, exit_margin_percent=10, scale=scale,
+    ))
+    assert processor.process(frame((180, 160))).angle_deg is not None
+    at_exit = processor.process(frame((100, 160)))
+    assert at_exit.exit_guarded and not at_exit.touching_border
+    assert at_exit.angle_deg is None
+    # A contour fragment can detach from the border and move its OBB back into the image.
+    blank = np.full((320, 360) if edge in ("left", "right") else (360, 320), 230, np.uint8)
+    assert processor.process(blank).contour is None
+    detached = processor.process(frame((165, 160)))
+    assert detached.exit_guarded and not detached.touching_border
+    assert detached.angle_deg is None
+    upstream = processor.process(frame((270, 160)))
+    assert not upstream.exit_guarded and upstream.angle_deg is not None
+
+
+def test_exit_guard_uses_area_loss_near_exit_and_can_be_disabled():
+    config = ProcessingConfig(exit_margin_percent=10)
+    processor = FrameProcessor(config)
+    processor.process(silhouette())
+    # The OBB is wholly outside the 36 px safety zone, but the incomplete
+    # silhouette is below one quarter of the previously observed part area.
+    fragment = np.full((320, 360), 230, np.uint8)
+    cv2.rectangle(fragment, (55, 140), (75, 185), 0, -1)
+    result = processor.process(fragment)
+    assert result.area < 2000 and result.axis_deg is not None
+    assert not result.touching_border and result.exit_guarded and result.angle_deg is None
+    config.ignore_border_touch = True
+    result = processor.process(fragment)
+    assert not result.exit_guarded and result.angle_deg is not None
+    config.ignore_border_touch = False
+    assert processor.process(silhouette()).angle_deg is not None
+
+
+def test_exit_guard_resets_on_new_background_or_exit_configuration():
+    config = ProcessingConfig(exit_margin_percent=10)
+    processor = FrameProcessor(config)
+    assert processor.process(silhouette(center=(100, 160))).exit_guarded
+    processor.set_background(np.full((320, 360), 230, np.uint8))
+    assert processor.process(silhouette()).angle_deg is not None
+    assert processor.process(silhouette(center=(100, 160))).exit_guarded
+    config.exit_edge = "right"
+    assert processor.process(silhouette()).angle_deg is not None
+
+
 def test_motion_counts_change_in_roi_then_stops_for_stationary_object():
     config = ProcessingConfig(threshold=150, roi=(100, 70, 220, 230))
     processor = FrameProcessor(config)
@@ -208,6 +263,8 @@ def test_zero_and_chute_offsets_cross_the_wrap_boundary():
         dict(method="bad"),
         dict(min_area=-1),
         dict(roi=(0, 0, 0, 20)),
+        dict(exit_edge="diagonal"),
+        dict(exit_margin_percent=26),
     ],
 )
 def test_mutated_invalid_controls_raise_actionable_error(changes):

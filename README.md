@@ -247,6 +247,15 @@ Eine halbe Umdrehung ist anhand der Achse nicht unterscheidbar. Es werden keine
 Teilen wird kein gültiger Winkel ausgegeben. Die angezeigte Qualität ist ein geometrisches
 Heuristikmaß, keine kalibrierte Winkelunsicherheit.
 
+Unter **Weitere Erkennungseinstellungen** können Auslaufseite und Auslauf-Sicherheitszone
+je Kamera eingestellt werden. Die VLXT verwendet standardmäßig den linken Auslauf mit
+5 % der Messbereichsbreite (orange Linie); 0 % deaktiviert die zusätzliche Prüfung.
+Im doppelten Abstand zur Sicherheitszone kann ein Abfall der Konturfläche unter 25 %
+der zuvor beobachteten Fläche die Auslaufsperre ebenfalls auslösen. Winkel bleiben dann
+bis zum nächsten Bauteil ungültig. Kontur und Bounding Box bleiben zur Kontrolle sichtbar.
+Die Sperre wird in den Messdaten als `exit_guarded` gespeichert. Der Schalter
+**Randprüfung deaktivieren** schaltet auch die zusätzliche Auslaufprüfung ab.
+
 Aufnahme und Verarbeitung laufen in einem eigenen Thread. Die Oberfläche zeigt
 nur das jeweils neueste Bild mit etwa 60 Hz (präziser 17-ms-Takt); erfasste Bilder werden während
 einer Aufzeichnung unabhängig davon verarbeitet und behalten. Vorschauauslassungen

@@ -96,7 +96,9 @@ ihre bisherigen Kennungen abfragbar. Endpunkte und Antwortformate bleiben unver�
 
 `GET /measurements?after=0&limit=2048` liefert kleine Messdatensätze ohne Bilder:
 Sequenznummer, monotonen Host-Abrufzeitstempel, Frame-ID, Winkel, Qualitätsmaß,
-Gültigkeit, Randkontakt, Anwesenheit, Aufnahmezustand und Versuchskennung.
+Gültigkeit, Randkontakt, Auslaufsperre (`exit_guarded`), Anwesenheit, Aufnahmezustand
+und Versuchskennung. Bei aktiver Auslaufsperre ist `angle_deg=null`, auch wenn
+`touching_border=false` ist.
 `angle_deg=null` ist ein ungültiger oder uneindeutiger Winkel. `confidence` ist ein
 geometrisches Qualitätsmaß und keine kalibrierte Messunsicherheit.
 

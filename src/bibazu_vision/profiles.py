@@ -30,7 +30,9 @@ def default_profile(camera_id: str) -> dict:
         "camera": {
             "mode": "live", "trigger_line": "Line0", "trigger_activation": "RisingEdge",
         },
-        "processing": asdict(ProcessingConfig()),
+        "processing": asdict(ProcessingConfig(
+            exit_margin_percent=5.0 if camera_id == VLXT_PROFILE else 0.0,
+        )),
         "processing_geometry": None,
         "capture": {
             "start_mode": "hardware", "quiet_seconds": 0.15, "max_seconds": 5,

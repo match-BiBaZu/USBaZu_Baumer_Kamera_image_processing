@@ -38,6 +38,9 @@ def test_legacy_preferences_are_migrated_only_to_usb_without_aliasing(tmp_path):
     assert vlxt["processing"]["roi"] is None
     assert vlxt["processing"]["zero_offset_deg"] == 0
     assert vlxt["processing"]["chute_angle_deg"] == 0
+    assert vlxt["processing"]["exit_edge"] == "left"
+    assert vlxt["processing"]["exit_margin_percent"] == 5
+    assert usb["processing"]["exit_margin_percent"] == 0
     usb["processing"]["roi"][0] = 99
     assert legacy["processing"]["roi"][0] == 10
     assert settings["language"] == "en" and settings["output_dir"] == legacy["output_dir"]
@@ -60,6 +63,8 @@ def test_switch_and_restart_preserve_profiles_and_global_preferences(qt_app, tmp
         window.exposure.setValue(2345)
         window.fps.setValue(150)
         window.threshold.setValue(45)
+        window.exit_edge.setCurrentIndex(window.exit_edge.findData("right"))
+        window.exit_margin.setValue(8)
         window.start_mode.setCurrentIndex(window.start_mode.findData("manual"))
         window.profile["processing"].update(roi=[1, 2, 50, 60], zero_offset_deg=-2)
         output = str(tmp_path / "shared_output")
@@ -68,6 +73,7 @@ def test_switch_and_restart_preserve_profiles_and_global_preferences(qt_app, tmp
         assert window.exposure.value() == 3000
         assert window.processing_config().roi == [5, 6, 30, 40]
         assert window.processing_config().zero_offset_deg == 3.5
+        assert window.processing_config().exit_margin_percent == 0
         assert "3,50" in window.reference_label.text() or "3.50" in window.reference_label.text()
         window.exposure.setValue(4321)
         window.cti.setText("custom_usb.cti")
@@ -81,6 +87,8 @@ def test_switch_and_restart_preserve_profiles_and_global_preferences(qt_app, tmp
         assert window.start_mode.currentData() == "manual"
         assert window.processing_config().roi == [1, 2, 50, 60]
         assert window.processing_config().zero_offset_deg == -2
+        assert window.processing_config().exit_edge == "right"
+        assert window.processing_config().exit_margin_percent == 8
         assert window.output_path.text() == output and window.language == "en"
         assert window.line.currentText() == "Line0"
         window.camera_selector.setCurrentIndex(window.camera_selector.findData("usb"))
@@ -97,6 +105,8 @@ def test_switch_and_restart_preserve_profiles_and_global_preferences(qt_app, tmp
         assert "3.50" in reopened.reference_label.text()
         assert reopened.output_path.text() == output and reopened.language == "en"
         assert reopened.camera_profiles["vlxt"]["processing"]["zero_offset_deg"] == -2
+        assert reopened.camera_profiles["vlxt"]["processing"]["exit_edge"] == "right"
+        assert reopened.camera_profiles["vlxt"]["processing"]["exit_margin_percent"] == 8
     finally:
         dispose(reopened, qt_app)
 

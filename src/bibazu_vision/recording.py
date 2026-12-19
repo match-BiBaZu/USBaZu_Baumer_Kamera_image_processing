@@ -168,6 +168,7 @@ def _measurement(detection: Any) -> dict[str, Any]:
         "confidence",
         "area",
         "touching_border",
+        "exit_guarded",
         "processing_ms",
         "camera_read_ms",
         "trigger_poll_ms",
@@ -1012,6 +1013,7 @@ _CSV_FIELDS = (
     "area",
     "motion_fraction",
     "touching_border",
+    "exit_guarded",
     "processing_ms",
 )
 

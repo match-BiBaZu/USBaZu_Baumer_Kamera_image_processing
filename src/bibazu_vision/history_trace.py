@@ -282,7 +282,10 @@ class TracePlot(QWidget):
             color = (
                 QColor(251, 191, 36, 35)
                 if reason
-                in {"no_contour", "ambiguous_axis", "border_contact", "invalid", "after_invalid"}
+                in {
+                    "no_contour", "ambiguous_axis", "border_contact", "exit_guarded",
+                    "invalid", "after_invalid",
+                }
                 else QColor(148, 163, 184, 55)
             )
             painter.fillRect(QRectF(x, rect.top(), width, rect.height()), color)

@@ -12,6 +12,7 @@ REASONS = {
     "no_contour": "Kein geeigneter Umriss",
     "ambiguous_axis": "Uneindeutige Achse",
     "border_contact": "Randkontakt",
+    "exit_guarded": "Auslaufsperre",
     "invalid": "Ungültiger Messwert",
     "after_invalid": "Fortführung nach ungültigem Messwert neu angesetzt",
     "frame_gap": "Frame-ID-Unterbrechung",
@@ -74,6 +75,8 @@ class MeasurementHistory:
             return None
         if row.get("present") is False:
             return "no_contour"
+        if row.get("exit_guarded"):
+            return "exit_guarded"
         if row.get("present") and row.get("axis_deg") is None:
             return "ambiguous_axis"
         if row.get("touching_border"):

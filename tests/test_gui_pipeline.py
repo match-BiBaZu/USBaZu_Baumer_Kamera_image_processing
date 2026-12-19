@@ -5,6 +5,7 @@ import math
 import os
 import threading
 import time
+from dataclasses import asdict
 from itertools import product
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from bibazu_vision import worker as worker_module
 from bibazu_vision.app import ImageView, MainWindow
 from bibazu_vision.camera import CameraFrame
 from bibazu_vision.demo import DemoCamera
-from bibazu_vision.processing import wrap_axis_angle
+from bibazu_vision.processing import ProcessingConfig, wrap_axis_angle
 
 
 @pytest.fixture(scope="module")
@@ -379,7 +380,7 @@ def test_native_profile_does_not_hide_demo_and_is_preserved_on_close(qt_app, tmp
         wait_for(
             qt_app, lambda: window.last_snapshot is not None, description="native profile restore"
         )
-        assert window.last_snapshot["config"] == {**native_processing, "ignore_border_touch": False}
+        assert window.last_snapshot["config"] == asdict(ProcessingConfig(**native_processing))
         assert window.start_mode.currentData() == "hardware"
         assert window.threshold.value() == 74
         assert window.area.value() == 10000

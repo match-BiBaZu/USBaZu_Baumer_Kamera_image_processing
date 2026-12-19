@@ -35,6 +35,8 @@ class ProcessingConfig:
     ``ignore_border_touch`` allows a valid axis to be used even when the contour
     reaches the image border; useful when the part is intentionally close to the
     ROI edge and a rough measurement is preferred over rejecting the frame.
+    ``exit_margin_percent`` reserves a downstream strip of the ROI for rejecting
+    partially visible parts. Zero disables the additional exit guard.
     """
 
     threshold: float = 25
@@ -46,6 +48,8 @@ class ProcessingConfig:
     foreground: str = "dark"
     scale: float = 1.0
     ignore_border_touch: bool = False
+    exit_edge: str = "left"
+    exit_margin_percent: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,7 @@ class Detection:
     trigger_poll_ms: float | None = None
     _mask_source: _MaskSource | None = field(default=None, repr=False)
     _mask_region: np.ndarray | None = field(default=None, repr=False)
+    exit_guarded: bool = False
 
     def get_mask(self) -> np.ndarray:
         """Explicit full-sized mask access for analysis clients; previews use the ROI."""
@@ -151,6 +156,10 @@ def _validate(config: ProcessingConfig) -> None:
         raise ValueError("method must be 'obb' or 'pca'.")
     if config.foreground not in ("dark", "light"):
         raise ValueError("foreground must be 'dark' or 'light'.")
+    if config.exit_edge not in ("left", "right", "top", "bottom"):
+        raise ValueError("exit_edge must be 'left', 'right', 'top' or 'bottom'.")
+    if not math.isfinite(config.exit_margin_percent) or not 0 <= config.exit_margin_percent <= 25:
+        raise ValueError("exit_margin_percent must be between 0 and 25.")
 
 
 def _roi_bounds(config: ProcessingConfig, width: int, height: int) -> tuple[int, int, int, int]:
@@ -167,6 +176,51 @@ def _roi_bounds(config: ProcessingConfig, width: int, height: int) -> tuple[int,
     if x0 >= x1 or y0 >= y1:
         raise ValueError("ROI does not intersect the camera image.")
     return x0, y0, x1, y1
+
+
+class _ExitGuard:
+    """Latch an unreliable exit measurement until a new part is seen upstream."""
+
+    def __init__(self, edge: str, margin_percent: float, bounds: tuple[int, int, int, int]):
+        self.axis = 0 if edge in ("left", "right") else 1
+        self.from_low = edge in ("left", "top")
+        low, high = bounds[self.axis], bounds[self.axis + 2]
+        self.edge = low if self.from_low else high - 1
+        self.extent = high - low
+        self.margin = self.extent * margin_percent / 100
+        self.peak_area = 0.0
+        self.blocked = False
+        self.empty_since = None
+
+    def observe(self, detection: Detection, timestamp: float) -> bool:
+        if detection.box is None:
+            if self.empty_since is None:
+                self.empty_since = timestamp
+            return False
+
+        coordinates = detection.box[:, self.axis]
+        distance = (
+            float(coordinates.min()) - self.edge
+            if self.from_low else self.edge - float(coordinates.max())
+        )
+        # A part already leaving this end cannot reappear in the upstream half.
+        # A long clear interval also permits a newly placed part in the interior.
+        upstream = distance >= self.extent / 2
+        clear = self.empty_since is not None and timestamp - self.empty_since >= 0.25
+        if (upstream and (self.blocked or self.empty_since is not None)) or (
+            clear and (not self.blocked or distance > 2 * self.margin)
+        ):
+            self.peak_area = 0.0
+            self.blocked = False
+        self.empty_since = None
+
+        if distance <= self.margin or (
+            distance <= 2 * self.margin and detection.area < 0.25 * self.peak_area
+        ):
+            self.blocked = True
+        if not self.blocked and not detection.touching_border:
+            self.peak_area = max(self.peak_area, detection.area)
+        return self.blocked
 
 
 class FrameProcessor:
@@ -186,6 +240,8 @@ class FrameProcessor:
         self._previous: np.ndarray | None = None
         self._previous_key: tuple[int, ...] | None = None
         self._kernel = np.ones((3, 3), np.uint8)
+        self._exit_key = None
+        self._exit_guard: _ExitGuard | None = None
 
     @property
     def has_background(self) -> bool:
@@ -196,12 +252,14 @@ class FrameProcessor:
         self._background_roi = self._background_key = None
         self._previous = None
         self._previous_key = None
+        self._exit_key = self._exit_guard = None
 
     def clear_background(self) -> None:
         self._background = None
         self._background_roi = self._background_key = None
         self._previous = None
         self._previous_key = None
+        self._exit_key = self._exit_guard = None
 
     def process(self, image: np.ndarray) -> Detection:
         started = time.perf_counter()
@@ -225,6 +283,19 @@ class FrameProcessor:
         factor_x, factor_y = source_width / working_width, source_height / working_height
 
         key = (height, width, x0, y0, x1, y1, working_width, working_height)
+        exit_key = (
+            (
+                key, self.config.exit_edge, self.config.exit_margin_percent,
+                self.config.threshold, self.config.min_area, self.config.foreground,
+            )
+            if self.config.exit_margin_percent and not self.config.ignore_border_touch else None
+        )
+        if exit_key != self._exit_key:
+            self._exit_key = exit_key
+            self._exit_guard = (
+                _ExitGuard(self.config.exit_edge, self.config.exit_margin_percent, (x0, y0, x1, y1))
+                if exit_key is not None else None
+            )
         motion = 0.0
         if self._previous is not None and self._previous_key == key:
             change = cv2.absdiff(working, self._previous)
@@ -261,11 +332,15 @@ class FrameProcessor:
 
         contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
+            if self._exit_guard is not None:
+                self._exit_guard.observe(detection, started)
             detection.processing_ms = (time.perf_counter() - started) * 1000
             return detection
         local_contour = max(contours, key=cv2.contourArea)
         area = float(cv2.contourArea(local_contour) * factor_x * factor_y)
         if area < self.config.min_area or area <= 0:
+            if self._exit_guard is not None:
+                self._exit_guard.observe(detection, started)
             detection.processing_ms = (time.perf_counter() - started) * 1000
             return detection
 
@@ -321,6 +396,8 @@ class FrameProcessor:
         detection.area = area
         detection.touching_border = touching
         detection.confidence = float(confidence)
+        if self._exit_guard is not None:
+            detection.exit_guarded = self._exit_guard.observe(detection, started)
         # A near square or isotropic shape has no reliable major axis. Keep its
         # outline visible while declining to display a spurious angle.
         if anisotropy >= 0.08:
@@ -328,7 +405,7 @@ class FrameProcessor:
             # Cropping can rotate the major axis by 90 degrees as a part leaves
             # the ROI. Keep the geometric overlay, but do not publish a tilt unless
             # the user explicitly allows border-touch measurements.
-            if not touching or self.config.ignore_border_touch:
+            if not detection.exit_guarded and (not touching or self.config.ignore_border_touch):
                 detection.angle_deg = wrap_axis_angle(
                     axis - self.config.chute_angle_deg - self.config.zero_offset_deg
                 )
@@ -367,6 +444,16 @@ def render_overlay(
     x0, y0, x1, y1 = _roi_bounds(config, width, height)
     if config.roi is not None:
         cv2.rectangle(output, (x0, y0), (x1 - 1, y1 - 1), (180, 180, 180), 1)
+    if config.exit_margin_percent and not config.ignore_border_touch:
+        fraction = config.exit_margin_percent / 100
+        if config.exit_edge in ("left", "right"):
+            margin = round((x1 - x0) * fraction)
+            boundary = x0 + margin if config.exit_edge == "left" else x1 - 1 - margin
+            cv2.line(output, (boundary, y0), (boundary, y1 - 1), (0, 170, 255), 1)
+        else:
+            margin = round((y1 - y0) * fraction)
+            boundary = y0 + margin if config.exit_edge == "top" else y1 - 1 - margin
+            cv2.line(output, (x0, boundary), (x1 - 1, boundary), (0, 170, 255), 1)
     if show_contour and detection.contour is not None:
         cv2.drawContours(
             output, [np.rint(detection.contour).astype(np.int32)], -1, (70, 240, 70), 2
@@ -407,6 +494,8 @@ def render_overlay(
     angle_text = "ambiguous" if detection.contour is not None else "no part"
     if detection.touching_border and not config.ignore_border_touch:
         angle_text = "clipped"
+    if detection.exit_guarded:
+        angle_text = "exit guard"
     if detection.angle_deg is not None:
         angle_text = f"{detection.angle_deg:+.1f} deg"
     text = f"{config.method.upper()}  {angle_text}  quality {detection.confidence:.2f}"

@@ -29,6 +29,9 @@ def load_baseline(path):
 
 
 def processor(module, config, background):
+    if module is not processing:
+        config = {key: value for key, value in config.items()
+                  if key in module.ProcessingConfig.__dataclass_fields__}
     result = module.FrameProcessor(module.ProcessingConfig(**config))
     if background is not None:
         result.set_background(background)
@@ -44,6 +47,7 @@ def check_equivalence(baseline, config, background, images):
         old_values, new_values = _measurement(expected), _measurement(actual)
         old_values.pop("processing_ms")
         new_values.pop("processing_ms")
+        old_values["exit_guarded"] = bool(old_values.get("exit_guarded"))
         assert old_values == new_values, (old_values, new_values)
         if expected.contour is not None:
             np.testing.assert_array_equal(actual.contour, expected.contour)
@@ -53,7 +57,10 @@ def check_equivalence(baseline, config, background, images):
                 processing.render_overlay(image, actual, new.config, **options),
                 baseline.render_overlay(image, expected, old.config, **options),
             )
-        np.testing.assert_array_equal(actual.get_mask(), expected.mask)
+        np.testing.assert_array_equal(
+            actual.get_mask(),
+            expected.get_mask() if hasattr(expected, "get_mask") else expected.mask,
+        )
 
 
 def measure(module, config, background, images, iterations, warmup, preview_every):
